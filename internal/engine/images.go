@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -26,7 +27,13 @@ func ResolveImage(name string) (Image, error) {
 
 	envName := "ICOOP_IMAGE_" + strings.ToUpper(name) + "_COMMAND"
 	if override := strings.TrimSpace(os.Getenv(envName)); override != "" {
-		command = strings.Fields(override)
+		if strings.HasPrefix(override, "[") {
+			if err := json.Unmarshal([]byte(override), &command); err != nil {
+				return Image{}, fmt.Errorf("parse %s as JSON argv: %w", envName, err)
+			}
+		} else {
+			command = strings.Fields(override)
+		}
 	}
 	return Image{Name: name, Command: command}, nil
 }

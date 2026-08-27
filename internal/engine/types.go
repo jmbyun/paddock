@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+type processTree interface {
+	Stop(grace time.Duration) error
+}
+
 type InstanceState string
 
 const (

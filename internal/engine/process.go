@@ -16,6 +16,7 @@ import (
 
 type ACPProcess struct {
 	cmd       *exec.Cmd
+	tree      processTree
 	stdin     io.WriteCloser
 	events    chan json.RawMessage
 	done      chan struct{}
@@ -54,8 +55,14 @@ func StartACP(ctx context.Context, image Image, cwd string, environment map[stri
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", image.Name, err)
 	}
+	tree, err := ownProcessTree(cmd)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		return nil, fmt.Errorf("own %s process tree: %w", image.Name, err)
+	}
 	p := &ACPProcess{
 		cmd:     cmd,
+		tree:    tree,
 		stdin:   stdin,
 		events:  make(chan json.RawMessage, 256),
 		done:    make(chan struct{}),
@@ -120,7 +127,7 @@ func (p *ACPProcess) Subscribe() (<-chan json.RawMessage, func()) {
 
 func (p *ACPProcess) Stop(ctx context.Context) error {
 	_ = p.stdin.Close()
-	if err := stopProcessTree(p.cmd, 2*time.Second); err != nil {
+	if err := p.tree.Stop(2 * time.Second); err != nil {
 		return err
 	}
 	select {

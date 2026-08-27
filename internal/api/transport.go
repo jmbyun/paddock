@@ -46,6 +46,8 @@ func Listen(endpoint string) (net.Listener, error) {
 		return listener, err
 	case strings.HasPrefix(endpoint, "tcp://"):
 		return net.Listen("tcp", strings.TrimPrefix(endpoint, "tcp://"))
+	case strings.HasPrefix(endpoint, "npipe://"):
+		return listenNamedPipe(endpoint)
 	default:
 		return nil, fmt.Errorf("unsupported endpoint %q", endpoint)
 	}

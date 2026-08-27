@@ -18,7 +18,12 @@ func TestManagerLifecycle(t *testing.T) {
 		os.Exit(0)
 	}
 	t.Setenv("ICOOP_FAKE_ACP", "1")
-	t.Setenv("ICOOP_IMAGE_CLAUDE_COMMAND", os.Args[0]+" -test.run=TestManagerLifecycle")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, _ := json.Marshal([]string{executable, "-test.run=TestManagerLifecycle"})
+	t.Setenv("ICOOP_IMAGE_CLAUDE_COMMAND", string(command))
 
 	manager, err := NewManager(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {

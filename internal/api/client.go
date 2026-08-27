@@ -30,6 +30,8 @@ func NewClient(endpoint string) *Client {
 		}
 	} else if strings.HasPrefix(endpoint, "tcp://") {
 		base = "http://" + strings.TrimPrefix(endpoint, "tcp://") + "/v1"
+	} else if strings.HasPrefix(endpoint, "npipe://") {
+		transport.DialContext = namedPipeDialer(endpoint)
 	}
 	return &Client{http: &http.Client{Transport: transport}, base: base}
 }
