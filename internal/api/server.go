@@ -1,0 +1,176 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"gitlab.com/jmbyun/icoop/internal/engine"
+)
+
+func Serve(ctx context.Context, listener net.Listener, manager *engine.Manager) error {
+	server := &http.Server{Handler: handler(manager), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+	}()
+	err := server.Serve(listener)
+	if err == http.ErrServerClosed {
+		return nil
+	}
+	return err
+}
+
+func handler(manager *engine.Manager) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/_ping", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("OK")) })
+	mux.HandleFunc("GET /v1/instances", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, manager.List()) })
+	mux.HandleFunc("POST /v1/instances", createHandler(manager, "run"))
+	mux.HandleFunc("POST /v1/instances/load", createHandler(manager, "load"))
+	mux.HandleFunc("POST /v1/instances/resume", createHandler(manager, "resume"))
+	mux.HandleFunc("POST /v1/instances/{name}/exec", execHandler(manager))
+	mux.HandleFunc("GET /v1/instances/{name}/logs", logsHandler(manager))
+	mux.HandleFunc("POST /v1/instances/{name}/stop", stopHandler(manager))
+	return mux
+}
+
+func createHandler(manager *engine.Manager, mode string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req engine.CreateRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		instance, replay, err := manager.Create(r.Context(), mode, req)
+		if err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		if mode != "load" {
+			writeJSON(w, http.StatusCreated, instance)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.WriteHeader(http.StatusCreated)
+		for _, payload := range replay {
+			_ = json.NewEncoder(w).Encode(engine.StreamEvent{Instance: instance.Name, Payload: payload})
+		}
+		payload, _ := json.Marshal(map[string]any{"method": "icoop/instance", "params": instance})
+		_ = json.NewEncoder(w).Encode(engine.StreamEvent{Instance: instance.Name, Payload: payload})
+	}
+}
+
+func execHandler(manager *engine.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var frame map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&frame); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		events, done, err := manager.Exec(r.Context(), r.PathValue("name"), frame)
+		if err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		stream(w, r.PathValue("name"), events, done)
+	}
+}
+
+func logsHandler(manager *engine.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		replay, temporary, err := manager.Logs(r.Context(), r.PathValue("name"))
+		if err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		defer temporary.Stop(context.Background())
+		tail := -1
+		if value := r.URL.Query().Get("tail"); value != "" {
+			tail, _ = strconv.Atoi(value)
+		}
+		if tail >= 0 && len(replay) > tail {
+			replay = replay[len(replay)-tail:]
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		flusher, _ := w.(http.Flusher)
+		for _, payload := range replay {
+			_ = json.NewEncoder(w).Encode(engine.StreamEvent{Instance: r.PathValue("name"), Payload: payload})
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if r.URL.Query().Get("follow") == "true" {
+			events, unsubscribe := temporary.Subscribe()
+			defer unsubscribe()
+			for payload := range events {
+				_ = json.NewEncoder(w).Encode(engine.StreamEvent{Instance: r.PathValue("name"), Payload: payload})
+				flusher.Flush()
+			}
+		}
+	}
+}
+
+func stopHandler(manager *engine.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		if err := manager.Stop(ctx, r.PathValue("name")); err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func stream(w http.ResponseWriter, name string, events <-chan json.RawMessage, done <-chan error) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
+		return
+	}
+	enc := json.NewEncoder(w)
+	for {
+		select {
+		case payload, ok := <-events:
+			if ok {
+				_ = enc.Encode(engine.StreamEvent{Instance: name, Payload: payload})
+				flusher.Flush()
+			}
+		case err := <-done:
+			if err != nil {
+				payload, _ := json.Marshal(map[string]any{"method": "icoop/error", "params": map[string]string{"message": err.Error()}})
+				_ = enc.Encode(engine.StreamEvent{Instance: name, Payload: payload})
+			}
+			return
+		}
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeError(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, engine.APIError{Message: err.Error()})
+}
+
+func statusFor(err error) int {
+	message := err.Error()
+	if strings.Contains(message, "not found") {
+		return http.StatusNotFound
+	}
+	if strings.Contains(message, "already") {
+		return http.StatusConflict
+	}
+	return http.StatusBadRequest
+}

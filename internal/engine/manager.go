@@ -1,0 +1,327 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+)
+
+type Manager struct {
+	mu        sync.RWMutex
+	instances map[string]*Instance
+	turns     map[string]bool
+	statePath string
+	ctx       context.Context
+	cancel    context.CancelFunc
+}
+
+func NewManager(statePath string) (*Manager, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &Manager{instances: make(map[string]*Instance), turns: make(map[string]bool), statePath: statePath, ctx: ctx, cancel: cancel}
+	if err := m.reapPrevious(); err != nil {
+		cancel()
+		return nil, err
+	}
+	return m, nil
+}
+
+func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*Instance, []json.RawMessage, error) {
+	if err := validateCreate(mode, req); err != nil {
+		return nil, nil, err
+	}
+	m.mu.Lock()
+	if _, exists := m.instances[req.Name]; exists {
+		m.mu.Unlock()
+		return nil, nil, fmt.Errorf("instance %q already exists", req.Name)
+	}
+	m.mu.Unlock()
+
+	image, err := ResolveImage(req.Image)
+	if err != nil {
+		return nil, nil, err
+	}
+	process, err := StartACP(m.ctx, image, req.CWD, req.Environment)
+	if err != nil {
+		return nil, nil, err
+	}
+	failed := true
+	defer func() {
+		if failed {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = process.Stop(stopCtx)
+		}
+	}()
+
+	initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if _, err := process.Call(initCtx, "initialize", initializeParams()); err != nil {
+		return nil, nil, fmt.Errorf("initialize ACP image: %w", err)
+	}
+
+	events, unsubscribe := process.Subscribe()
+	defer unsubscribe()
+	method := "session/new"
+	params := map[string]any{"cwd": req.CWD, "mcpServers": []any{}}
+	if mode != "run" {
+		method = "session/" + mode
+		params["sessionId"] = req.SessionID
+	}
+	response, err := process.Call(initCtx, method, params)
+	if err != nil {
+		return nil, nil, err
+	}
+	sessionID := req.SessionID
+	if mode == "run" {
+		var envelope struct {
+			Result struct {
+				SessionID string `json:"sessionId"`
+			} `json:"result"`
+			Error json.RawMessage `json:"error"`
+		}
+		if err := json.Unmarshal(response, &envelope); err != nil || envelope.Result.SessionID == "" {
+			return nil, nil, errors.New("ACP session/new did not return a sessionId")
+		}
+		sessionID = envelope.Result.SessionID
+	}
+	replay := drain(events)
+	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: process.PID(), process: process}
+	m.mu.Lock()
+	m.instances[req.Name] = instance
+	err = m.saveLocked()
+	m.mu.Unlock()
+	if err != nil {
+		return nil, nil, err
+	}
+	failed = false
+	return cloneInstance(instance), replay, nil
+}
+
+func (m *Manager) List() []*Instance {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	result := make([]*Instance, 0, len(m.instances))
+	for _, instance := range m.instances {
+		result = append(result, cloneInstance(instance))
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].CreatedAt.Before(result[j].CreatedAt) })
+	return result
+}
+
+func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.RawMessage) (<-chan json.RawMessage, <-chan error, error) {
+	m.mu.Lock()
+	instance := m.instances[name]
+	if instance == nil {
+		m.mu.Unlock()
+		return nil, nil, fmt.Errorf("instance %q not found", name)
+	}
+	_, isMethod := frame["method"]
+	if isMethod && m.turns[name] {
+		m.mu.Unlock()
+		return nil, nil, fmt.Errorf("instance %q already has an active turn", name)
+	}
+	if isMethod {
+		m.turns[name] = true
+	}
+	m.mu.Unlock()
+
+	events, unsubscribe := instance.process.Subscribe()
+	done := make(chan error, 1)
+	if !isMethod {
+		if err := instance.process.Write(frame); err != nil {
+			unsubscribe()
+			return nil, nil, err
+		}
+		done <- nil
+		close(done)
+		return events, done, nil
+	}
+	var method string
+	if err := json.Unmarshal(frame["method"], &method); err != nil {
+		unsubscribe()
+		return nil, nil, errors.New("method must be a string")
+	}
+	var params any = map[string]any{}
+	if raw := frame["params"]; len(raw) != 0 {
+		if err := json.Unmarshal(raw, &params); err != nil {
+			unsubscribe()
+			return nil, nil, errors.New("params must be JSON")
+		}
+	}
+	go func() {
+		_, err := instance.process.Call(ctx, method, params)
+		unsubscribe()
+		m.mu.Lock()
+		delete(m.turns, name)
+		m.mu.Unlock()
+		done <- err
+		close(done)
+	}()
+	return events, done, nil
+}
+
+func (m *Manager) Logs(ctx context.Context, name string) ([]json.RawMessage, *ACPProcess, error) {
+	m.mu.RLock()
+	instance := m.instances[name]
+	if instance != nil {
+		instance = cloneInstance(instance)
+	}
+	m.mu.RUnlock()
+	if instance == nil {
+		return nil, nil, fmt.Errorf("instance %q not found", name)
+	}
+	image, err := ResolveImage(instance.Image)
+	if err != nil {
+		return nil, nil, err
+	}
+	p, err := StartACP(m.ctx, image, instance.CWD, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if _, err := p.Call(initCtx, "initialize", initializeParams()); err != nil {
+		_ = p.Stop(context.Background())
+		return nil, nil, err
+	}
+	events, unsubscribe := p.Subscribe()
+	if _, err := p.Call(initCtx, "session/load", map[string]any{"sessionId": instance.SessionID, "cwd": instance.CWD, "mcpServers": []any{}}); err != nil {
+		unsubscribe()
+		_ = p.Stop(context.Background())
+		return nil, nil, err
+	}
+	replay := drain(events)
+	unsubscribe()
+	return replay, p, nil
+}
+
+func (m *Manager) Stop(ctx context.Context, name string) error {
+	m.mu.Lock()
+	instance := m.instances[name]
+	if instance == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("instance %q not found", name)
+	}
+	instance.State = StateStopping
+	m.mu.Unlock()
+	if err := instance.process.Stop(ctx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	delete(m.instances, name)
+	delete(m.turns, name)
+	err := m.saveLocked()
+	m.mu.Unlock()
+	return err
+}
+
+func (m *Manager) Close() error {
+	m.cancel()
+	m.mu.Lock()
+	instances := make([]*Instance, 0, len(m.instances))
+	for _, instance := range m.instances {
+		instances = append(instances, instance)
+	}
+	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, instance := range instances {
+		_ = instance.process.Stop(ctx)
+	}
+	return nil
+}
+
+func validateCreate(mode string, req CreateRequest) error {
+	if req.Name == "" || req.Image == "" || req.CWD == "" {
+		return errors.New("name, image, and cwd are required")
+	}
+	if !filepath.IsAbs(req.CWD) {
+		return errors.New("cwd must be absolute")
+	}
+	info, err := os.Stat(req.CWD)
+	if err != nil || !info.IsDir() {
+		return errors.New("cwd must be an existing directory")
+	}
+	if mode != "run" && req.SessionID == "" {
+		return errors.New("sessionId is required")
+	}
+	return nil
+}
+
+func initializeParams() map[string]any {
+	return map[string]any{
+		"protocolVersion":    1,
+		"clientInfo":         map[string]string{"name": "icoop", "title": "icoop", "version": "0.1.0"},
+		"clientCapabilities": map[string]any{"fs": map[string]bool{"readTextFile": false, "writeTextFile": false}, "terminal": false},
+	}
+}
+
+func drain(ch <-chan json.RawMessage) []json.RawMessage {
+	var result []json.RawMessage
+	for {
+		select {
+		case raw := <-ch:
+			result = append(result, raw)
+		default:
+			return result
+		}
+	}
+}
+
+func cloneInstance(instance *Instance) *Instance {
+	copy := *instance
+	copy.process = instance.process
+	return &copy
+}
+
+type persistedState struct {
+	Instances []persistedInstance `json:"instances"`
+}
+
+type persistedInstance struct {
+	Name      string `json:"name"`
+	Image     string `json:"image"`
+	SessionID string `json:"sessionId"`
+	CWD       string `json:"cwd"`
+	PID       int    `json:"pid"`
+}
+
+func (m *Manager) saveLocked() error {
+	state := persistedState{}
+	for _, instance := range m.instances {
+		state.Instances = append(state.Instances, persistedInstance{Name: instance.Name, Image: instance.Image, SessionID: instance.SessionID, CWD: instance.CWD, PID: instance.PID})
+	}
+	if err := os.MkdirAll(filepath.Dir(m.statePath), 0o700); err != nil {
+		return err
+	}
+	tmp := m.statePath + ".tmp"
+	data, _ := json.MarshalIndent(state, "", "  ")
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, m.statePath)
+}
+
+func (m *Manager) reapPrevious() error {
+	data, err := os.ReadFile(m.statePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var state persistedState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return err
+	}
+	for _, instance := range state.Instances {
+		_ = reapPID(instance.PID)
+	}
+	return os.Remove(m.statePath)
+}

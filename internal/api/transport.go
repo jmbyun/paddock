@@ -1,0 +1,52 @@
+package api
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+func ResolveHost(flagValue string) string {
+	if flagValue != "" {
+		return flagValue
+	}
+	if value := os.Getenv("ICOOP_HOST"); value != "" {
+		return value
+	}
+	return defaultHost()
+}
+
+func DefaultStatePath() string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(os.Getenv("LOCALAPPDATA"), "icoop", "state.json")
+	}
+	base := os.Getenv("XDG_STATE_HOME")
+	if base == "" {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(base, "icoop", "state.json")
+}
+
+func Listen(endpoint string) (net.Listener, error) {
+	switch {
+	case strings.HasPrefix(endpoint, "unix://"):
+		path := strings.TrimPrefix(endpoint, "unix://")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, err
+		}
+		_ = os.Remove(path)
+		listener, err := net.Listen("unix", path)
+		if err == nil {
+			_ = os.Chmod(path, 0o600)
+		}
+		return listener, err
+	case strings.HasPrefix(endpoint, "tcp://"):
+		return net.Listen("tcp", strings.TrimPrefix(endpoint, "tcp://"))
+	default:
+		return nil, fmt.Errorf("unsupported endpoint %q", endpoint)
+	}
+}
