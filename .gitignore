@@ -25,3 +25,5 @@ sdk/js/lib/
 # Local icoop runtime state
 .icoop/
 
+# Locally built website release assets
+/site/downloads/

@@ -1,0 +1,42 @@
+:root {
+  color-scheme: dark;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #e9eee9;
+  background: #0b0e0c;
+  font-synthesis: none;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: radial-gradient(circle at 75% 8%, rgba(111, 226, 156, .12), transparent 28rem), #0b0e0c;
+}
+main { width: min(1080px, calc(100% - 40px)); margin: 0 auto; padding: 12vh 0 48px; }
+.eyebrow { color: #76e69e; font: 700 12px/1.2 ui-monospace, monospace; letter-spacing: .18em; }
+h1 { max-width: 780px; margin: 16px 0; font-size: clamp(52px, 9vw, 108px); line-height: .92; letter-spacing: -.065em; }
+.lede { max-width: 720px; color: #aeb8b0; font-size: clamp(18px, 2.5vw, 25px); line-height: 1.5; }
+.install {
+  display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  margin: 48px 0 64px; padding: 18px 20px; overflow: auto;
+  border: 1px solid #344039; border-radius: 12px; background: #121713;
+}
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.install code { color: #c8f7d8; white-space: nowrap; }
+button { border: 0; border-radius: 7px; padding: 8px 13px; color: #07110a; background: #76e69e; font-weight: 700; cursor: pointer; }
+.grid { display: grid; grid-template-columns: 1.35fr 1fr 1fr; border-top: 1px solid #29302b; border-bottom: 1px solid #29302b; }
+.grid section { padding: 30px 26px 36px 0; }
+.grid section + section { padding-left: 26px; border-left: 1px solid #29302b; }
+h2 { margin: 0 0 14px; font-size: 17px; }
+.grid p { margin: 0; color: #929e95; line-height: 1.6; }
+pre { margin: 0; overflow: auto; color: #a9dcb9; font-size: 12px; line-height: 1.8; }
+footer { display: flex; justify-content: space-between; margin-top: 30px; color: #68736b; font-size: 13px; }
+a { color: #9ddbb2; text-decoration: none; }
+a:hover { text-decoration: underline; }
+@media (max-width: 760px) {
+  main { padding-top: 8vh; }
+  .grid { grid-template-columns: 1fr; }
+  .grid section, .grid section + section { padding: 26px 0; border-left: 0; }
+  .grid section + section { border-top: 1px solid #29302b; }
+  footer { gap: 20px; flex-direction: column; }
+}
+

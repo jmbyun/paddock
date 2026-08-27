@@ -16,7 +16,7 @@ import (
 	"gitlab.com/jmbyun/icoop/internal/engine"
 )
 
-const version = "0.1.0-dev"
+var version = "0.1.0-dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

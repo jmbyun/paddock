@@ -62,6 +62,25 @@ ICOOP_HOST=tcp://127.0.0.1:4765 icoop ps
 
 See [installation and service notes](docs/install.md) for platform details.
 
+## Install
+
+Linux and macOS users can install the latest self-hosted build and register a
+per-user daemon service in one command:
+
+```console
+curl -fsSL https://icoop.byun.me/install.sh | sh
+```
+
+To uninstall:
+
+```console
+curl -fsSL https://icoop.byun.me/install.sh | sh -s -- --uninstall
+```
+
+The download website is deployed from this repository with `./dock.sh`. It
+builds all release binaries and serves the static site on `0.0.0.0:3710` for
+the external gatekeeper proxy.
+
 ## Development
 
 Requirements:

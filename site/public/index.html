@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="A local engine for running ACP agents.">
+    <title>icoop — ACP instance engine</title>
+    <link rel="stylesheet" href="/style.css">
+  </head>
+  <body>
+    <main>
+      <p class="eyebrow">ACP INSTANCE ENGINE</p>
+      <h1>Run agents like services.</h1>
+      <p class="lede">icoop owns your Codex, Claude, and opencode ACP processes so clients can run, inspect, resume, and stop them through one local HTTP API.</p>
+
+      <section class="install" aria-label="Install command">
+        <code>curl -fsSL https://icoop.byun.me/install.sh | sh</code>
+        <button type="button" id="copy">Copy</button>
+      </section>
+
+      <div class="grid">
+        <section>
+          <h2>Docker-shaped</h2>
+          <pre><code>icoop run --name work --cwd . claude
+icoop ps
+icoop exec work '{"method":"session/prompt",...}'
+icoop logs -f work
+icoop stop work</code></pre>
+        </section>
+        <section>
+          <h2>Local by default</h2>
+          <p>Unix sockets on Linux and macOS. Named pipes and Job Objects on Windows. TCP only when you ask for it.</p>
+        </section>
+        <section>
+          <h2>One API</h2>
+          <p>The CLI, Python SDK, JavaScript SDK, and applications such as Woodkeeper all speak to the same Engine API.</p>
+        </section>
+      </div>
+
+      <footer>
+        <a href="https://gitlab.com/jmbyun/icoop">Source on GitLab</a>
+        <span>Linux · macOS · Windows</span>
+      </footer>
+    </main>
+    <script>
+      const button = document.querySelector("#copy");
+      const command = "curl -fsSL https://icoop.byun.me/install.sh | sh";
+      button.addEventListener("click", async () => {
+        await navigator.clipboard.writeText(command);
+        button.textContent = "Copied";
+        setTimeout(() => { button.textContent = "Copy"; }, 1400);
+      });
+    </script>
+  </body>
+</html>
+

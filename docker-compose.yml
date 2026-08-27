@@ -1,0 +1,10 @@
+services:
+  website:
+    build:
+      context: .
+      dockerfile: site/Dockerfile
+    container_name: icoop-website
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:3710:80"
+

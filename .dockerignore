@@ -1,0 +1,10 @@
+.git
+.agents
+.codex
+bin
+dist
+node_modules
+sdk/js/lib
+__pycache__
+*.pyc
+

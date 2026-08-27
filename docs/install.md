@@ -1,7 +1,20 @@
 # Installation and daemon endpoints
 
-icoop currently builds from source. Release packaging will publish standalone
-binaries for Linux, macOS, and Windows.
+The recommended Linux/macOS installer downloads a verified standalone binary
+and registers a per-user daemon service:
+
+```console
+curl -fsSL https://icoop.byun.me/install.sh | sh
+```
+
+It installs the executable at `~/.local/bin/icoop`. Set `ICOOP_BIN_DIR` to
+choose another user-writable directory. To remove the service and executable:
+
+```console
+curl -fsSL https://icoop.byun.me/install.sh | sh -s -- --uninstall
+```
+
+Building from source remains available:
 
 ```console
 go build -o bin/icoop ./cmd/icoop
@@ -36,4 +49,3 @@ icoop ps --host tcp://127.0.0.1:4765
 
 TCP has no authentication in the pre-release engine; bind it only to loopback
 or another trusted local transport.
-
