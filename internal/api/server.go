@@ -107,7 +107,11 @@ func logsHandler(manager *engine.Manager) http.HandlerFunc {
 			}
 		}
 		if r.URL.Query().Get("follow") == "true" {
-			events, unsubscribe := temporary.Subscribe()
+			_ = temporary.Stop(context.Background())
+			events, unsubscribe, err := manager.Subscribe(r.PathValue("name"))
+			if err != nil {
+				return
+			}
 			defer unsubscribe()
 			for payload := range events {
 				_ = json.NewEncoder(w).Encode(engine.StreamEvent{Instance: r.PathValue("name"), Payload: payload})

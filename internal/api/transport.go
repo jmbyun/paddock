@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 func ResolveHost(flagValue string) string {
@@ -38,7 +39,13 @@ func Listen(endpoint string) (net.Listener, error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, err
 		}
-		_ = os.Remove(path)
+		if connection, err := net.DialTimeout("unix", path, 250*time.Millisecond); err == nil {
+			_ = connection.Close()
+			return nil, fmt.Errorf("icoop daemon is already listening on %s", endpoint)
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
 		listener, err := net.Listen("unix", path)
 		if err == nil {
 			_ = os.Chmod(path, 0o600)

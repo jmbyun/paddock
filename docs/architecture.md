@@ -40,7 +40,9 @@ and authentication is a later API concern.
 
 - Instance names are globally unique among active instances.
 - `run`, `load`, and `resume` require an absolute, existing working directory.
+- The CLI resolves omitted `--cwd` to its current directory before calling the API.
 - Only one `exec` turn may be active per instance; conflicts return HTTP 409.
+- The daemon injects the instance's provider session ID into `session/*` params.
 - An exec stream ends at the JSON-RPC response matching its generated request ID.
 - Client disconnection does not transfer process ownership away from the daemon.
 - Daemon startup reaps process trees recorded by a previous daemon generation.
@@ -66,3 +68,10 @@ Versioning is independent:
 
 SDK releases state the Engine API versions they support.
 
+## Bidirectional ACP requests
+
+ACP agents may issue JSON-RPC requests such as permission prompts while a user
+turn is streaming. The original agent request appears in the `exec` NDJSON
+stream. A client answers it with another `exec` call containing the JSON-RPC
+response object (`id` plus `result` or `error`). Method calls receive daemon-
+generated request IDs; response frames retain the agent-generated ID.

@@ -15,7 +15,7 @@ and provider-owned session. Conversation history remains in the underlying
 agent's session store; icoop persists only the metadata needed to manage
 instances safely.
 
-## Planned CLI
+## CLI
 
 ```console
 icoop run --name my-agent --cwd /workspace claude
@@ -45,6 +45,23 @@ docs/            architecture and development documentation
 The Go engine, Python SDK, and JavaScript SDK are released independently. The
 OpenAPI document under `api/` is their shared contract.
 
+## Start the daemon
+
+```console
+go build -o bin/icoop ./cmd/icoop
+bin/icoop daemon
+```
+
+By default, icoop uses a user-owned Unix socket on Linux/macOS and
+`npipe:////./pipe/icoop_engine` on Windows. Like Docker, clients select a
+different endpoint with `--host` or `ICOOP_HOST`:
+
+```console
+ICOOP_HOST=tcp://127.0.0.1:4765 icoop ps
+```
+
+See [installation and service notes](docs/install.md) for platform details.
+
 ## Development
 
 Requirements:
@@ -59,3 +76,5 @@ Run the checks available on the current machine:
 make check
 ```
 
+The project is currently pre-release. The `/v1` HTTP API is usable, but backward
+compatibility is not guaranteed until the first stable release.

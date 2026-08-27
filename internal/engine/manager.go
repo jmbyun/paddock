@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -145,25 +146,40 @@ func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.R
 	var method string
 	if err := json.Unmarshal(frame["method"], &method); err != nil {
 		unsubscribe()
+		m.clearTurn(name)
 		return nil, nil, errors.New("method must be a string")
 	}
 	var params any = map[string]any{}
 	if raw := frame["params"]; len(raw) != 0 {
 		if err := json.Unmarshal(raw, &params); err != nil {
 			unsubscribe()
+			m.clearTurn(name)
 			return nil, nil, errors.New("params must be JSON")
 		}
+	}
+	if strings.HasPrefix(method, "session/") {
+		object, ok := params.(map[string]any)
+		if !ok {
+			unsubscribe()
+			m.clearTurn(name)
+			return nil, nil, errors.New("session method params must be an object")
+		}
+		object["sessionId"] = instance.SessionID
 	}
 	go func() {
 		_, err := instance.process.Call(ctx, method, params)
 		unsubscribe()
-		m.mu.Lock()
-		delete(m.turns, name)
-		m.mu.Unlock()
+		m.clearTurn(name)
 		done <- err
 		close(done)
 	}()
 	return events, done, nil
+}
+
+func (m *Manager) clearTurn(name string) {
+	m.mu.Lock()
+	delete(m.turns, name)
+	m.mu.Unlock()
 }
 
 func (m *Manager) Logs(ctx context.Context, name string) ([]json.RawMessage, *ACPProcess, error) {
@@ -199,6 +215,17 @@ func (m *Manager) Logs(ctx context.Context, name string) ([]json.RawMessage, *AC
 	replay := drain(events)
 	unsubscribe()
 	return replay, p, nil
+}
+
+func (m *Manager) Subscribe(name string) (<-chan json.RawMessage, func(), error) {
+	m.mu.RLock()
+	instance := m.instances[name]
+	m.mu.RUnlock()
+	if instance == nil {
+		return nil, nil, fmt.Errorf("instance %q not found", name)
+	}
+	events, unsubscribe := instance.process.Subscribe()
+	return events, unsubscribe, nil
 }
 
 func (m *Manager) Stop(ctx context.Context, name string) error {

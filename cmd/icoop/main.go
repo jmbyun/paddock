@@ -64,6 +64,11 @@ func daemonCommand(args []string) error {
 		return err
 	}
 	endpoint := api.ResolveHost(*host)
+	listener, err := api.Listen(endpoint)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	statePath := *state
 	if statePath == "" {
 		statePath = api.DefaultStatePath()
@@ -74,11 +79,6 @@ func daemonCommand(args []string) error {
 	}
 	defer mgr.Close()
 
-	listener, err := api.Listen(endpoint)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
 	fmt.Fprintf(os.Stderr, "icoop daemon listening on %s\n", endpoint)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)

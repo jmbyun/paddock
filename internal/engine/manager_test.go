@@ -114,7 +114,13 @@ func fakeACP() {
 		case "session/resume":
 			fakeResult(request.ID, map[string]any{})
 		case "session/prompt":
-			fakeUpdate("agent_message_chunk", "answer")
+			var params struct {
+				SessionID string `json:"sessionId"`
+			}
+			_ = json.Unmarshal(request.Params, &params)
+			if params.SessionID == "session-1" {
+				fakeUpdate("agent_message_chunk", "answer")
+			}
 			fakeResult(request.ID, map[string]any{"stopReason": "end_turn"})
 		default:
 			fakeResult(request.ID, map[string]any{})

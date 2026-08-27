@@ -1,0 +1,45 @@
+stages:
+  - test
+  - build
+
+go-test:
+  stage: test
+  image: golang:1.26
+  script:
+    - go vet ./...
+    - go test -race ./...
+
+python-check:
+  stage: test
+  image: python:3.14
+  script:
+    - python -m compileall -q sdk/python/src
+
+js-check:
+  stage: test
+  image: node:22
+  script:
+    - npm ci
+    - npm --workspace icoop run check
+
+cross-build:
+  stage: build
+  image: golang:1.26
+  parallel:
+    matrix:
+      - GOOS: linux
+        GOARCH: [amd64, arm64]
+      - GOOS: darwin
+        GOARCH: [amd64, arm64]
+      - GOOS: windows
+        GOARCH: [amd64, arm64]
+  script:
+    - mkdir -p dist
+    - |
+      suffix=""
+      if [ "$GOOS" = windows ]; then suffix=".exe"; fi
+      go build -trimpath -o "dist/icoop-${GOOS}-${GOARCH}${suffix}" ./cmd/icoop
+  artifacts:
+    paths:
+      - dist/
+

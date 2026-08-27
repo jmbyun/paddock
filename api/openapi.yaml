@@ -184,15 +184,23 @@ components:
             sessionId:
               type: string
     ExecRequest:
-      type: object
-      required: [method]
-      properties:
-        method:
-          type: string
-        params:
-          type: object
-          additionalProperties: true
-      description: The daemon supplies jsonrpc, request id, and sessionId.
+      oneOf:
+        - type: object
+          required: [method]
+          properties:
+            method:
+              type: string
+            params:
+              type: object
+              additionalProperties: true
+          description: The daemon supplies jsonrpc, request id, and sessionId.
+        - type: object
+          required: [id]
+          properties:
+            id: {}
+            result: {}
+            error: {}
+          description: A response to an agent-originated JSON-RPC request.
     Event:
       type: object
       required: [instance, payload]
@@ -209,4 +217,3 @@ components:
       properties:
         message:
           type: string
-
