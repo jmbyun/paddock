@@ -1,0 +1,27 @@
+# Go
+/bin/
+/dist/
+*.test
+*.out
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.egg-info/
+
+# JavaScript
+node_modules/
+coverage/
+sdk/js/lib/
+
+# Editors and OS files
+.DS_Store
+.idea/
+.vscode/
+
+# Local icoop runtime state
+.icoop/
+

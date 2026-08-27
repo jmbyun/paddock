@@ -1,0 +1,68 @@
+# Architecture
+
+## Product model
+
+An **image** is one of the locally installed ACP implementations: `claude`,
+`codex`, or `opencode`. An **instance** is a daemon-owned adapter process tree
+with a working directory, environment, and provider session identifier.
+
+The underlying agent remains the source of truth for conversation history.
+icoop stores instance metadata only; `load` and `logs` obtain history through
+ACP `session/load`. ACP `session/resume` reconnects without replay.
+
+Stopped instances disappear from the active registry and their names may be
+reused immediately. Their provider sessions are not deleted.
+
+## Components
+
+```text
+                         local transport
+┌───────────┐ HTTP/NDJSON  ┌──────────────┐ stdio JSON-RPC ┌─────────────┐
+│ icoop CLI ├─────────────►│ icoop daemon ├───────────────►│ ACP adapter │
+└───────────┘              └──────────────┘                └─────────────┘
+                                  ▲
+┌────────────┐                    │
+│ application├────────────────────┘
+└────────────┘
+```
+
+The default endpoint follows Docker's local-first model:
+
+- Linux/macOS: Unix domain socket in the user's runtime directory
+- Windows: named pipe
+- Optional: explicitly configured HTTP/TCP endpoint
+
+The CLI resolves an endpoint from its flag, then `ICOOP_HOST`, then the
+platform default. Binding TCP beyond loopback requires explicit configuration
+and authentication is a later API concern.
+
+## Lifecycle rules
+
+- Instance names are globally unique among active instances.
+- `run`, `load`, and `resume` require an absolute, existing working directory.
+- Only one `exec` turn may be active per instance; conflicts return HTTP 409.
+- An exec stream ends at the JSON-RPC response matching its generated request ID.
+- Client disconnection does not transfer process ownership away from the daemon.
+- Daemon startup reaps process trees recorded by a previous daemon generation.
+- Stop requests graceful shutdown, then terminates, then force-kills and verifies
+  that the entire process tree is gone.
+
+On Unix, instances own a process group. On Windows, they own a Job Object with
+kill-on-close semantics. Platform differences remain behind the process and
+listener package interfaces.
+
+## Repository boundaries
+
+The OpenAPI contract under `api/` is authoritative for the Engine HTTP API.
+Language SDKs do not import Go code and the daemon does not import an SDK.
+Contract fixtures and black-box conformance tests will be shared under `test/`.
+
+Versioning is independent:
+
+- Engine and CLI: Git release and native binaries
+- Python: `icoop-py` package
+- JavaScript: `icoop` package
+- HTTP API: `/v1` path plus negotiated engine metadata
+
+SDK releases state the Engine API versions they support.
+

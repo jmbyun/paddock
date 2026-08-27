@@ -1,0 +1,212 @@
+openapi: 3.1.0
+info:
+  title: icoop Engine API
+  version: 0.1.0
+  description: Local HTTP API for managing daemon-owned ACP instances.
+servers:
+  - url: http://icoop/v1
+paths:
+  /instances:
+    get:
+      operationId: listInstances
+      responses:
+        "200":
+          description: Active instances
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Instance"
+    post:
+      operationId: runInstance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunRequest"
+      responses:
+        "201":
+          description: Instance created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Instance"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /instances/load:
+    post:
+      operationId: loadInstance
+      description: Create an instance and replay the provider session history.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReconnectRequest"
+      responses:
+        "201":
+          description: NDJSON history replay followed by a terminal instance event
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/Event"
+  /instances/resume:
+    post:
+      operationId: resumeInstance
+      description: Create an instance without replaying provider session history.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReconnectRequest"
+      responses:
+        "201":
+          description: Instance created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Instance"
+  /instances/{name}/exec:
+    post:
+      operationId: execInstance
+      description: Send an ACP method and stream events until its matching response.
+      parameters:
+        - $ref: "#/components/parameters/InstanceName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExecRequest"
+      responses:
+        "200":
+          description: ACP events and final response as NDJSON
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/Event"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /instances/{name}/logs:
+    get:
+      operationId: instanceLogs
+      description: Replay provider-owned ACP history, optionally following live events.
+      parameters:
+        - $ref: "#/components/parameters/InstanceName"
+        - name: tail
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: follow
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Raw ACP events as NDJSON
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/Event"
+  /instances/{name}/stop:
+    post:
+      operationId: stopInstance
+      parameters:
+        - $ref: "#/components/parameters/InstanceName"
+      responses:
+        "204":
+          description: Process tree stopped and resources reclaimed
+components:
+  parameters:
+    InstanceName:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    Conflict:
+      description: Instance name exists or another turn is active
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Image:
+      type: string
+      enum: [claude, codex, opencode]
+    InstanceState:
+      type: string
+      enum: [starting, running, stopping]
+    Instance:
+      type: object
+      required: [name, image, sessionId, cwd, state, createdAt]
+      properties:
+        name:
+          type: string
+        image:
+          $ref: "#/components/schemas/Image"
+        sessionId:
+          type: string
+          description: Provider-owned ACP session identifier.
+        cwd:
+          type: string
+        state:
+          $ref: "#/components/schemas/InstanceState"
+        createdAt:
+          type: string
+          format: date-time
+    RunRequest:
+      type: object
+      required: [name, image, cwd]
+      properties:
+        name:
+          type: string
+        image:
+          $ref: "#/components/schemas/Image"
+        cwd:
+          type: string
+        environment:
+          type: object
+          additionalProperties:
+            type: string
+    ReconnectRequest:
+      allOf:
+        - $ref: "#/components/schemas/RunRequest"
+        - type: object
+          required: [sessionId]
+          properties:
+            sessionId:
+              type: string
+    ExecRequest:
+      type: object
+      required: [method]
+      properties:
+        method:
+          type: string
+        params:
+          type: object
+          additionalProperties: true
+      description: The daemon supplies jsonrpc, request id, and sessionId.
+    Event:
+      type: object
+      required: [instance, payload]
+      properties:
+        instance:
+          type: string
+        payload:
+          type: object
+          additionalProperties: true
+          description: Unmodified ACP JSON-RPC object.
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+

@@ -1,0 +1,12 @@
+{
+  "name": "icoop-monorepo",
+  "private": true,
+  "workspaces": [
+    "sdk/js"
+  ],
+  "scripts": {
+    "build:js": "npm --workspace icoop run build",
+    "check:js": "npm --workspace icoop run check"
+  }
+}
+

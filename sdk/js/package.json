@@ -1,0 +1,24 @@
+{
+  "name": "icoop",
+  "version": "0.0.0",
+  "description": "JavaScript client for the icoop ACP instance engine",
+  "type": "module",
+  "private": true,
+  "files": [
+    "lib"
+  ],
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "import": "./lib/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.2"
+  }
+}
+
