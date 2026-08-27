@@ -1,6 +1,6 @@
 {
   "name": "icoop",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "JavaScript client for the icoop ACP instance engine",
   "type": "module",
   "private": true,
@@ -18,7 +18,7 @@
     "check": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {
+    "@types/node": "^22.18.0",
     "typescript": "^5.9.2"
   }
 }
-

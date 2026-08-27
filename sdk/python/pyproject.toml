@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "icoop-py"
-version = "0.0.0"
+version = "0.1.0"
 description = "Python client for the icoop ACP instance engine"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT"
 authors = [{ name = "Jeongmin Byun" }]
-dependencies = []
+dependencies = [
+  "pywin32>=311; sys_platform == 'win32'",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/icoop"]
-
