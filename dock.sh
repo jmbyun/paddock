@@ -4,6 +4,18 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$ROOT"
 
+LOCK_DIR=/tmp/icoop-deploy.lock
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  printf 'another icoop deployment is already running\n' >&2
+  exit 1
+fi
+printf '%s\n' "$$" >"$LOCK_DIR/pid"
+cleanup_lock() {
+  rm -f "$LOCK_DIR/pid"
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+}
+trap cleanup_lock 0 1 2 15
+
 VERSION=${ICOOP_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || printf 'dev')}
 DOWNLOADS="$ROOT/site/downloads"
 GO_CACHE=${GOCACHE:-/tmp/icoop-go-build}
