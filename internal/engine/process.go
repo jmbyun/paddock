@@ -36,11 +36,11 @@ func StartACP(ctx context.Context, image Image, cwd string, environment map[stri
 	if len(image.Command) == 0 {
 		return nil, errors.New("image command is empty")
 	}
-	command, err := resolveCommand(image.Command[0], environment)
+	command, args, err := resolveImageCommand(image, environment)
 	if err != nil {
 		return nil, fmt.Errorf("start %s: %w", image.Name, err)
 	}
-	cmd := exec.CommandContext(ctx, command, image.Command[1:]...)
+	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = cwd
 	cmd.Env = mergeEnvironment(os.Environ(), environment)
 	configureProcess(cmd)
@@ -77,6 +77,21 @@ func StartACP(ctx context.Context, image Image, cwd string, environment map[stri
 	go p.readStderr(stderr)
 	go p.wait()
 	return p, nil
+}
+
+func resolveImageCommand(image Image, environment map[string]string) (string, []string, error) {
+	// Avoid invoking npx on every launch when the adapter is already installed.
+	// Concurrent npx installs share a cache and can race, leaving it unusable.
+	if image.PreferredExecutable != "" {
+		if command, err := resolveCommand(image.PreferredExecutable, environment); err == nil {
+			return command, nil, nil
+		}
+	}
+	command, err := resolveCommand(image.Command[0], environment)
+	if err != nil {
+		return "", nil, err
+	}
+	return command, image.Command[1:], nil
 }
 
 // resolveCommand applies the instance environment before locating an image's

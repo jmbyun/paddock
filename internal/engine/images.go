@@ -8,8 +8,9 @@ import (
 )
 
 type Image struct {
-	Name    string
-	Command []string
+	Name                string
+	Command             []string
+	PreferredExecutable string
 }
 
 func ResolveImage(name string) (Image, error) {
@@ -34,6 +35,11 @@ func ResolveImage(name string) (Image, error) {
 		} else {
 			command = strings.Fields(override)
 		}
+		return Image{Name: name, Command: command}, nil
 	}
-	return Image{Name: name, Command: command}, nil
+	preferred := ""
+	if name == "claude" || name == "codex" {
+		preferred = name + "-agent-acp"
+	}
+	return Image{Name: name, Command: command, PreferredExecutable: preferred}, nil
 }

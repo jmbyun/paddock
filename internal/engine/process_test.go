@@ -32,6 +32,52 @@ func TestResolveCommandDoesNotFallBackWhenInstancePathIsSet(t *testing.T) {
 	}
 }
 
+func TestResolveImageCommandPrefersInstalledAdapter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executable fixture permissions are Unix-specific")
+	}
+	directory := t.TempDir()
+	adapter := filepath.Join(directory, "claude-agent-acp")
+	if err := os.WriteFile(adapter, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	command, args, err := resolveImageCommand(Image{
+		Name:                "claude",
+		Command:             []string{"npx", "-y", "claude-agent-acp"},
+		PreferredExecutable: "claude-agent-acp",
+	}, map[string]string{"PATH": directory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command != adapter || len(args) != 0 {
+		t.Fatalf("resolveImageCommand() = %q %#v, want %q with no arguments", command, args, adapter)
+	}
+}
+
+func TestResolveImageCommandFallsBackToImageCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executable fixture permissions are Unix-specific")
+	}
+	directory := t.TempDir()
+	npx := filepath.Join(directory, "npx")
+	if err := os.WriteFile(npx, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	command, args, err := resolveImageCommand(Image{
+		Name:                "claude",
+		Command:             []string{"npx", "-y", "claude-agent-acp"},
+		PreferredExecutable: "claude-agent-acp",
+	}, map[string]string{"PATH": directory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command != npx || len(args) != 2 || args[0] != "-y" || args[1] != "claude-agent-acp" {
+		t.Fatalf("resolveImageCommand() = %q %#v, want npx fallback", command, args)
+	}
+}
+
 func TestMergeEnvironmentReplacesValues(t *testing.T) {
 	got := mergeEnvironment([]string{"PATH=/daemon/bin", "HOME=/daemon"}, map[string]string{
 		"PATH": "/user/bin",
