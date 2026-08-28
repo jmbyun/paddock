@@ -143,6 +143,8 @@ func instanceEventsHandler(manager *engine.Manager) http.HandlerFunc {
 			return
 		}
 		defer unsubscribe()
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		replay = pageEvents(replay, engine.ParseSequence(r.URL.Query().Get("before")), limit)
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		flusher, _ := w.(http.Flusher)
 		encoder := json.NewEncoder(w)
@@ -185,6 +187,26 @@ func instanceEventsHandler(manager *engine.Manager) http.HandlerFunc {
 			}
 		}
 	}
+}
+
+// pageEvents narrows a replay for a client that does not want the transcript in
+// one piece: `before` walks backwards a page at a time and `limit` keeps the
+// newest of what is left, so `limit` alone is the tail and the two together are
+// the page above whatever the client already holds.
+func pageEvents(replay []engine.JournalEvent, before uint64, limit int) []engine.JournalEvent {
+	if before > 0 {
+		older := make([]engine.JournalEvent, 0, len(replay))
+		for _, event := range replay {
+			if event.Sequence < before {
+				older = append(older, event)
+			}
+		}
+		replay = older
+	}
+	if limit > 0 && len(replay) > limit {
+		replay = replay[len(replay)-limit:]
+	}
+	return replay
 }
 
 func createHandler(manager *engine.Manager, mode string) http.HandlerFunc {
