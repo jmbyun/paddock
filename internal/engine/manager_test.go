@@ -156,6 +156,13 @@ func TestManagerQueueInterruptAndPendingRequest(t *testing.T) {
 	if len(snapshot.PendingRequests) != 0 {
 		t.Fatalf("answered permission remained pending: %#v", snapshot.PendingRequests)
 	}
+	// Every client watching the instance sees the same prompt, so two of them
+	// can answer it at once. The second answer must not reach the agent, or it
+	// silently overrides the first.
+	rejection := map[string]json.RawMessage{"id": json.RawMessage(`"permission-1"`), "result": json.RawMessage(`{"outcome":{"outcome":"selected","optionId":"reject_once"}}`)}
+	if err := manager.Respond("queue", rejection); err != nil {
+		t.Fatalf("answering an already-answered request must be a no-op: %v", err)
+	}
 	events, _, unsubscribe, err := manager.Events("queue", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -167,6 +174,9 @@ func TestManagerQueueInterruptAndPendingRequest(t *testing.T) {
 	}
 	if !strings.Contains(joined, `"state":"cancelling"`) || !strings.Contains(joined, "permission") {
 		t.Fatalf("journal missed turn state or permission: %s", joined)
+	}
+	if answers := strings.Count(joined, `"state":"answered"`); answers != 1 {
+		t.Fatalf("permission was answered %d times: %s", answers, joined)
 	}
 	// Agents are not required to echo a new turn back, so the enqueued event is
 	// the only record of the prompt a reloading client can rebuild from.

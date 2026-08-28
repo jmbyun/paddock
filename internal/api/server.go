@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -154,6 +155,14 @@ func instanceEventsHandler(manager *engine.Manager) http.HandlerFunc {
 		if r.URL.Query().Get("follow") != "true" {
 			return
 		}
+		// A quiet stream has to keep writing something. Every hop between here
+		// and the browser is free to sit on a partial buffer until more bytes
+		// arrive, which strands the last events of a turn until the agent
+		// happens to speak again — the transcript stops mid-conversation and
+		// only a reconnect brings back the rest. Clients skip blank lines, so
+		// this costs a byte and gives every intermediary a reason to flush.
+		keepalive := time.NewTicker(5 * time.Second)
+		defer keepalive.Stop()
 		for {
 			select {
 			case event, ok := <-events:
@@ -161,6 +170,13 @@ func instanceEventsHandler(manager *engine.Manager) http.HandlerFunc {
 					return
 				}
 				_ = encoder.Encode(event)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			case <-keepalive.C:
+				if _, err := io.WriteString(w, "\n"); err != nil {
+					return
+				}
 				if flusher != nil {
 					flusher.Flush()
 				}

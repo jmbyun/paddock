@@ -320,12 +320,6 @@ func (m *Manager) CancelTurn(name string, clearQueue bool) error {
 }
 
 func (m *Manager) Respond(name string, frame map[string]json.RawMessage) error {
-	m.mu.RLock()
-	instance := m.instances[name]
-	m.mu.RUnlock()
-	if instance == nil {
-		return fmt.Errorf("instance %q not found", name)
-	}
 	if len(frame["jsonrpc"]) == 0 {
 		// The ACP SDK rejects a pending request whose response fails its
 		// isResponseMessage guard, and that guard requires jsonrpc == "2.0".
@@ -338,15 +332,43 @@ func (m *Manager) Respond(name string, frame map[string]json.RawMessage) error {
 		complete["jsonrpc"] = json.RawMessage(`"2.0"`)
 		frame = complete
 	}
-	if err := instance.process.Write(frame); err != nil {
-		return err
-	}
 	id := requestID(frame["id"])
+	// Claim the request before writing it. Every client watching an instance is
+	// shown the same permission prompt, so two of them can answer within the
+	// same breath; unclaimed, both frames reach the agent and whichever of
+	// "allow" and "reject" landed second decides it, with nothing on either
+	// screen saying so.
 	m.mu.Lock()
+	instance := m.instances[name]
+	if instance == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("instance %q not found", name)
+	}
+	claimed, pending := m.pendingRequests[name][id]
+	if !pending {
+		m.mu.Unlock()
+		// Already answered, by another client or by auto-approve. The loser of
+		// that race did nothing wrong, so this is a no-op rather than an error.
+		return nil
+	}
 	delete(m.pendingRequests[name], id)
 	instance.PendingRequests = len(m.pendingRequests[name])
 	_ = m.saveLocked()
 	m.mu.Unlock()
+	if err := instance.process.Write(frame); err != nil {
+		// The agent never saw the answer, so the prompt is still outstanding:
+		// put it back rather than stranding it off every client's screen.
+		m.mu.Lock()
+		if m.pendingRequests[name] != nil {
+			m.pendingRequests[name][id] = claimed
+			if current := m.instances[name]; current != nil {
+				current.PendingRequests = len(m.pendingRequests[name])
+			}
+			_ = m.saveLocked()
+		}
+		m.mu.Unlock()
+		return err
+	}
 	m.syntheticEvent(name, "paddock/request", map[string]any{"state": "answered", "id": id})
 	return nil
 }
