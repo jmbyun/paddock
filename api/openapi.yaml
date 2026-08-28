@@ -113,6 +113,136 @@ paths:
             application/x-ndjson:
               schema:
                 $ref: "#/components/schemas/Event"
+  /instances/{name}/turns:
+    post:
+      operationId: enqueueTurn
+      description: Queue a daemon-owned prompt. With interrupt, cancel the active turn and put this prompt first.
+      parameters:
+        - $ref: "#/components/parameters/InstanceName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [params]
+              properties:
+                params:
+                  type: object
+                  additionalProperties: true
+                interrupt:
+                  type: boolean
+                  default: false
+      responses:
+        "202":
+          description: Prompt persisted in the instance queue
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceSnapshot"
+  /instances/{name}/turns/cancel:
+    post:
+      operationId: cancelTurn
+      description: Cancel the active ACP turn. Queued prompts remain unless clearQueue is true.
+      parameters:
+        - $ref: "#/components/parameters/InstanceName"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                clearQueue:
+                  type: boolean
+                  default: false
+      responses:
+        "204":
+          description: Cancellation requested
+  /instances/{name}/config:
+    post:
+      operationId: setInstanceConfigOption
+      description: Change an ACP session configuration option advertised by the agent.
+      parameters:
+        - $ref: "#/components/parameters/InstanceName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [configId, value]
+              properties:
+                configId:
+                  type: string
+                value: {}
+      responses:
+        "200":
+          description: Updated recoverable instance state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceSnapshot"
+  /instances/{name}/auto-approve:
+    post:
+      operationId: setInstanceAutoApprove
+      description: >-
+        Answer permission requests automatically, without a client in the loop.
+        Requests whose approval option cannot be identified are left pending for
+        a client to answer. The setting is not persisted across daemon restarts.
+      parameters:
+        - $ref: "#/components/parameters/InstanceName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated recoverable instance state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceSnapshot"
+  /instances/{name}/state:
+    get:
+      operationId: getInstanceState
+      parameters:
+        - $ref: "#/components/parameters/InstanceName"
+      responses:
+        "200":
+          description: Recoverable turn, queue, and pending request state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceSnapshot"
+  /instances/{name}/events:
+    get:
+      operationId: instanceEvents
+      description: Replay sequenced daemon events and optionally follow live events.
+      parameters:
+        - $ref: "#/components/parameters/InstanceName"
+        - name: since
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: follow
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Sequenced NDJSON events
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/JournalEvent"
   /instances/{name}/stop:
     post:
       operationId: stopInstance
@@ -161,6 +291,82 @@ components:
         createdAt:
           type: string
           format: date-time
+        turn:
+          type: string
+          enum: [idle, running, cancelling]
+        queueDepth:
+          type: integer
+        pendingRequests:
+          type: integer
+    QueuedTurn:
+      type: object
+      required: [id, params, createdAt]
+      properties:
+        id:
+          type: string
+        params:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+    PendingRequest:
+      type: object
+      required: [id, payload]
+      properties:
+        id:
+          type: string
+        payload:
+          type: object
+          additionalProperties: true
+    InstanceSnapshot:
+      type: object
+      required: [name, turn, queue, pendingRequests, lastSequence]
+      properties:
+        name:
+          type: string
+        turn:
+          type: string
+          enum: [idle, running, cancelling]
+        activeTurnId:
+          type: string
+        queue:
+          type: array
+          items:
+            $ref: "#/components/schemas/QueuedTurn"
+        pendingRequests:
+          type: array
+          items:
+            $ref: "#/components/schemas/PendingRequest"
+        lastSequence:
+          type: integer
+          minimum: 0
+        promptCapabilities:
+          type: object
+          additionalProperties:
+            type: boolean
+        modes:
+          type: object
+          additionalProperties: true
+          description: ACP session mode state, preserved in its provider-defined shape.
+        configOptions:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+          description: ACP session configuration options advertised by the agent.
+        autoApprove:
+          type: boolean
+          description: Whether permission requests are answered automatically.
+    JournalEvent:
+      allOf:
+        - $ref: "#/components/schemas/Event"
+        - type: object
+          required: [sequence]
+          properties:
+            sequence:
+              type: integer
+              minimum: 1
     RunRequest:
       type: object
       required: [name, image, cwd]

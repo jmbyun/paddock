@@ -18,14 +18,62 @@ const (
 )
 
 type Instance struct {
-	Name      string        `json:"name"`
-	Image     string        `json:"image"`
-	SessionID string        `json:"sessionId"`
-	CWD       string        `json:"cwd"`
-	State     InstanceState `json:"state"`
-	CreatedAt time.Time     `json:"createdAt"`
-	PID       int           `json:"-"`
-	process   *ACPProcess
+	Name               string          `json:"name"`
+	Image              string          `json:"image"`
+	SessionID          string          `json:"sessionId"`
+	CWD                string          `json:"cwd"`
+	State              InstanceState   `json:"state"`
+	CreatedAt          time.Time       `json:"createdAt"`
+	PID                int             `json:"-"`
+	Turn               TurnState       `json:"turn"`
+	QueueDepth         int             `json:"queueDepth"`
+	PendingRequests    int             `json:"pendingRequests"`
+	PromptCapabilities map[string]bool `json:"promptCapabilities,omitempty"`
+	Modes              json.RawMessage `json:"modes,omitempty"`
+	ConfigOptions      json.RawMessage `json:"configOptions,omitempty"`
+	// AutoApprove answers permission requests without a client in the loop.
+	// Deliberately absent from persistedInstance: it resets on daemon restart.
+	AutoApprove bool `json:"autoApprove"`
+	environment map[string]string
+	process     *ACPProcess
+}
+
+type TurnState string
+
+const (
+	TurnIdle       TurnState = "idle"
+	TurnRunning    TurnState = "running"
+	TurnCancelling TurnState = "cancelling"
+)
+
+type QueuedTurn struct {
+	ID        string          `json:"id"`
+	Params    json.RawMessage `json:"params"`
+	CreatedAt time.Time       `json:"createdAt"`
+}
+
+type PendingRequest struct {
+	ID      string          `json:"id"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+type InstanceSnapshot struct {
+	Name               string           `json:"name"`
+	Turn               TurnState        `json:"turn"`
+	ActiveTurnID       string           `json:"activeTurnId,omitempty"`
+	Queue              []QueuedTurn     `json:"queue"`
+	PendingRequests    []PendingRequest `json:"pendingRequests"`
+	LastSequence       uint64           `json:"lastSequence"`
+	PromptCapabilities map[string]bool  `json:"promptCapabilities"`
+	Modes              json.RawMessage  `json:"modes,omitempty"`
+	ConfigOptions      json.RawMessage  `json:"configOptions,omitempty"`
+	AutoApprove        bool             `json:"autoApprove"`
+}
+
+type JournalEvent struct {
+	Sequence uint64          `json:"sequence"`
+	Instance string          `json:"instance"`
+	Payload  json.RawMessage `json:"payload"`
 }
 
 type CreateRequest struct {

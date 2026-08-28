@@ -9,6 +9,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,12 +36,13 @@ func StartACP(ctx context.Context, image Image, cwd string, environment map[stri
 	if len(image.Command) == 0 {
 		return nil, errors.New("image command is empty")
 	}
-	cmd := exec.CommandContext(ctx, image.Command[0], image.Command[1:]...)
-	cmd.Dir = cwd
-	cmd.Env = append([]string{}, os.Environ()...)
-	for key, value := range environment {
-		cmd.Env = append(cmd.Env, key+"="+value)
+	command, err := resolveCommand(image.Command[0], environment)
+	if err != nil {
+		return nil, fmt.Errorf("start %s: %w", image.Name, err)
 	}
+	cmd := exec.CommandContext(ctx, command, image.Command[1:]...)
+	cmd.Dir = cwd
+	cmd.Env = mergeEnvironment(os.Environ(), environment)
 	configureProcess(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -75,9 +79,63 @@ func StartACP(ctx context.Context, image Image, cwd string, environment map[stri
 	return p, nil
 }
 
+// resolveCommand applies the instance environment before locating an image's
+// executable. os/exec normally resolves a bare command with the daemon's PATH
+// before Cmd.Env is attached, which made a request-level PATH ineffective for
+// user-installed npx/opencode binaries.
+func resolveCommand(command string, environment map[string]string) (string, error) {
+	if strings.ContainsRune(command, os.PathSeparator) {
+		return command, nil
+	}
+	pathValue, overridden := environment["PATH"]
+	if !overridden {
+		return exec.LookPath(command)
+	}
+	for _, directory := range filepath.SplitList(pathValue) {
+		if directory == "" {
+			directory = "."
+		}
+		candidate := filepath.Join(directory, command)
+		info, err := os.Stat(candidate)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if runtime.GOOS == "windows" || info.Mode().Perm()&0o111 != 0 {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("executable %q not found in instance PATH", command)
+}
+
+func mergeEnvironment(base []string, overrides map[string]string) []string {
+	if len(overrides) == 0 {
+		return append([]string{}, base...)
+	}
+	merged := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		key, _, found := strings.Cut(entry, "=")
+		if _, replaced := overrides[key]; found && replaced {
+			continue
+		}
+		merged = append(merged, entry)
+	}
+	for key, value := range overrides {
+		merged = append(merged, key+"="+value)
+	}
+	return merged
+}
+
 func (p *ACPProcess) PID() int { return p.cmd.Process.Pid }
 
 func (p *ACPProcess) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return p.call(ctx, method, params, nil)
+}
+
+func (p *ACPProcess) CallStarted(ctx context.Context, method string, params any, started chan<- struct{}) (json.RawMessage, error) {
+	return p.call(ctx, method, params, started)
+}
+
+func (p *ACPProcess) call(ctx context.Context, method string, params any, started chan<- struct{}) (json.RawMessage, error) {
 	id := p.nextID.Add(1)
 	frame := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
 	response := make(chan json.RawMessage, 1)
@@ -86,7 +144,13 @@ func (p *ACPProcess) Call(ctx context.Context, method string, params any) (json.
 	p.pendingMu.Unlock()
 	if err := p.Write(frame); err != nil {
 		p.removePending(id)
+		if started != nil {
+			close(started)
+		}
 		return nil, err
+	}
+	if started != nil {
+		close(started)
 	}
 	select {
 	case raw := <-response:

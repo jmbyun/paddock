@@ -37,8 +37,138 @@ func handler(manager *engine.Manager) http.Handler {
 	mux.HandleFunc("POST /v1/instances/resume", createHandler(manager, "resume"))
 	mux.HandleFunc("POST /v1/instances/{name}/exec", execHandler(manager))
 	mux.HandleFunc("GET /v1/instances/{name}/logs", logsHandler(manager))
+	mux.HandleFunc("POST /v1/instances/{name}/turns", enqueueTurnHandler(manager))
+	mux.HandleFunc("POST /v1/instances/{name}/turns/cancel", cancelTurnHandler(manager))
+	mux.HandleFunc("GET /v1/instances/{name}/state", instanceStateHandler(manager))
+	mux.HandleFunc("GET /v1/instances/{name}/events", instanceEventsHandler(manager))
+	mux.HandleFunc("POST /v1/instances/{name}/config", instanceConfigHandler(manager))
+	mux.HandleFunc("POST /v1/instances/{name}/auto-approve", autoApproveHandler(manager))
 	mux.HandleFunc("POST /v1/instances/{name}/stop", stopHandler(manager))
 	return mux
+}
+
+func instanceConfigHandler(manager *engine.Manager) http.HandlerFunc {
+	type request struct {
+		ConfigID string `json:"configId"`
+		Value    any    `json:"value"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		snapshot, err := manager.SetConfigOption(r.PathValue("name"), body.ConfigID, body.Value)
+		if err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, snapshot)
+	}
+}
+
+func autoApproveHandler(manager *engine.Manager) http.HandlerFunc {
+	type request struct {
+		Enabled bool `json:"enabled"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		snapshot, err := manager.SetAutoApprove(r.PathValue("name"), body.Enabled)
+		if err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, snapshot)
+	}
+}
+
+func enqueueTurnHandler(manager *engine.Manager) http.HandlerFunc {
+	type request struct {
+		Params    json.RawMessage `json:"params"`
+		Interrupt bool            `json:"interrupt"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		snapshot, err := manager.Enqueue(r.PathValue("name"), body.Params, body.Interrupt)
+		if err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, snapshot)
+	}
+}
+
+func cancelTurnHandler(manager *engine.Manager) http.HandlerFunc {
+	type request struct {
+		ClearQueue bool `json:"clearQueue"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		if err := manager.CancelTurn(r.PathValue("name"), body.ClearQueue); err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func instanceStateHandler(manager *engine.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		snapshot, err := manager.Snapshot(r.PathValue("name"))
+		if err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, snapshot)
+	}
+}
+
+func instanceEventsHandler(manager *engine.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		replay, events, unsubscribe, err := manager.Events(r.PathValue("name"), engine.ParseSequence(r.URL.Query().Get("since")))
+		if err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		defer unsubscribe()
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		flusher, _ := w.(http.Flusher)
+		encoder := json.NewEncoder(w)
+		for _, event := range replay {
+			_ = encoder.Encode(event)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if r.URL.Query().Get("follow") != "true" {
+			return
+		}
+		for {
+			select {
+			case event, ok := <-events:
+				if !ok {
+					return
+				}
+				_ = encoder.Encode(event)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}
 }
 
 func createHandler(manager *engine.Manager, mode string) http.HandlerFunc {

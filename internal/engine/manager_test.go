@@ -40,6 +40,9 @@ func TestManagerLifecycle(t *testing.T) {
 	if instance.SessionID != "session-1" {
 		t.Fatalf("unexpected create result: %#v replay=%d", instance, len(replay))
 	}
+	if err := manager.CancelTurn("test", false); err != nil {
+		t.Fatalf("cancelling an idle instance must be a no-op: %v", err)
+	}
 
 	frame := map[string]json.RawMessage{
 		"method": json.RawMessage(`"session/prompt"`),
@@ -91,8 +94,167 @@ loop:
 	}
 }
 
+func TestManagerQueueInterruptAndPendingRequest(t *testing.T) {
+	if os.Getenv("ICOOP_FAKE_ACP") == "1" {
+		fakeACP()
+		os.Exit(0)
+	}
+	t.Setenv("ICOOP_FAKE_ACP", "1")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, _ := json.Marshal([]string{executable, "-test.run=TestManagerQueueInterruptAndPendingRequest"})
+	t.Setenv("ICOOP_IMAGE_CLAUDE_COMMAND", string(command))
+	manager, err := NewManager(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, _, err := manager.Create(ctx, "run", CreateRequest{Name: "queue", Image: "claude", CWD: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	slow := json.RawMessage(`{"prompt":[{"type":"text","text":"slow"}]}`)
+	if _, err := manager.Enqueue("queue", slow, false); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		snapshot, _ := manager.Snapshot("queue")
+		if snapshot.Turn == TurnRunning {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("slow turn did not start")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	next := json.RawMessage(`{"prompt":[{"type":"text","text":"permission"}]}`)
+	if _, err := manager.Enqueue("queue", next, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.waitForIdle(ctx, "queue"); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := manager.Snapshot("queue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Queue) != 0 || snapshot.Turn != TurnIdle {
+		t.Fatalf("queue did not drain: %#v", snapshot)
+	}
+	if len(snapshot.PendingRequests) != 1 {
+		t.Fatalf("permission request was not retained: %#v", snapshot.PendingRequests)
+	}
+	response := map[string]json.RawMessage{"id": json.RawMessage(`"permission-1"`), "result": json.RawMessage(`{"outcome":{"outcome":"selected","optionId":"allow_once"}}`)}
+	if err := manager.Respond("queue", response); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _ = manager.Snapshot("queue")
+	if len(snapshot.PendingRequests) != 0 {
+		t.Fatalf("answered permission remained pending: %#v", snapshot.PendingRequests)
+	}
+	events, _, unsubscribe, err := manager.Events("queue", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsubscribe()
+	joined := ""
+	for _, event := range events {
+		joined += string(event.Payload) + "\n"
+	}
+	if !strings.Contains(joined, `"state":"cancelling"`) || !strings.Contains(joined, "permission") {
+		t.Fatalf("journal missed turn state or permission: %s", joined)
+	}
+}
+
+func TestManagerAutoApprovePermission(t *testing.T) {
+	if os.Getenv("ICOOP_FAKE_ACP") == "1" {
+		fakeACP()
+		os.Exit(0)
+	}
+	t.Setenv("ICOOP_FAKE_ACP", "1")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, _ := json.Marshal([]string{executable, "-test.run=TestManagerAutoApprovePermission"})
+	t.Setenv("ICOOP_IMAGE_CLAUDE_COMMAND", string(command))
+	manager, err := NewManager(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, _, err := manager.Create(ctx, "run", CreateRequest{Name: "yolo", Image: "claude", CWD: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := manager.SetAutoApprove("yolo", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snapshot.AutoApprove {
+		t.Fatal("snapshot did not report auto-approve")
+	}
+
+	prompt := json.RawMessage(`{"prompt":[{"type":"text","text":"permission"}]}`)
+	if _, err := manager.Enqueue("yolo", prompt, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.waitForIdle(ctx, "yolo"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		snapshot, _ = manager.Snapshot("yolo")
+		if len(snapshot.PendingRequests) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("permission was not auto-approved: %#v", snapshot.PendingRequests)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	events, _, unsubscribe, err := manager.Events("yolo", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsubscribe()
+	joined := ""
+	for _, event := range events {
+		joined += string(event.Payload) + "\n"
+	}
+	if !strings.Contains(joined, `"state":"approved"`) || !strings.Contains(joined, `"optionId":"allow_once"`) {
+		t.Fatalf("journal missed the auto-approval: %s", joined)
+	}
+
+	// An agent whose options we cannot classify must fall through to a human.
+	opaque := json.RawMessage(`{"prompt":[{"type":"text","text":"opaque"}]}`)
+	if _, err := manager.Enqueue("yolo", opaque, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.waitForIdle(ctx, "yolo"); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		snapshot, _ = manager.Snapshot("yolo")
+		if len(snapshot.PendingRequests) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("unrecognised options should stay pending: %#v", snapshot.PendingRequests)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func fakeACP() {
 	scanner := bufio.NewScanner(os.Stdin)
+	var activePromptID int64
 	for scanner.Scan() {
 		var request struct {
 			ID     int64           `json:"id"`
@@ -116,12 +278,46 @@ func fakeACP() {
 		case "session/prompt":
 			var params struct {
 				SessionID string `json:"sessionId"`
+				Prompt    []struct {
+					Text string `json:"text"`
+				} `json:"prompt"`
 			}
 			_ = json.Unmarshal(request.Params, &params)
+			text := ""
+			if len(params.Prompt) != 0 {
+				text = params.Prompt[0].Text
+			}
+			if text == "slow" {
+				activePromptID = request.ID
+				fakeUpdate("agent_message_chunk", "working")
+				continue
+			}
+			if text == "permission" {
+				data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "permission-1", "method": "session/request_permission", "params": map[string]any{
+					"toolCall": map[string]any{"title": "Permission"},
+					"options": []map[string]any{
+						{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+						{"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+					},
+				}})
+				fmt.Println(string(data))
+			}
+			if text == "opaque" {
+				data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "permission-2", "method": "session/request_permission", "params": map[string]any{
+					"toolCall": map[string]any{"title": "Opaque"},
+					"options":  []map[string]any{{"optionId": "xyzzy", "name": "Frobnicate"}},
+				}})
+				fmt.Println(string(data))
+			}
 			if params.SessionID == "session-1" {
 				fakeUpdate("agent_message_chunk", "answer")
 			}
 			fakeResult(request.ID, map[string]any{"stopReason": "end_turn"})
+		case "session/cancel":
+			if activePromptID != 0 {
+				fakeResult(activePromptID, map[string]any{"stopReason": "cancelled"})
+				activePromptID = 0
+			}
 		default:
 			fakeResult(request.ID, map[string]any{})
 		}

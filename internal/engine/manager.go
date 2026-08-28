@@ -14,18 +14,32 @@ import (
 )
 
 type Manager struct {
-	mu        sync.RWMutex
-	instances map[string]*Instance
-	turns     map[string]bool
-	statePath string
-	ctx       context.Context
-	cancel    context.CancelFunc
+	mu               sync.RWMutex
+	instances        map[string]*Instance
+	turns            map[string]bool
+	activeTurns      map[string]*activeTurn
+	queues           map[string][]QueuedTurn
+	journal          map[string][]JournalEvent
+	sequences        map[string]uint64
+	pendingRequests  map[string]map[string]json.RawMessage
+	eventSubscribers map[string]map[chan JournalEvent]struct{}
+	statePath        string
+	ctx              context.Context
+	cancel           context.CancelFunc
 }
+
+type activeTurn struct {
+	id         string
+	cancelling bool
+	started    chan struct{}
+}
+
+const journalLimit = 2000
 
 func NewManager(statePath string) (*Manager, error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{instances: make(map[string]*Instance), turns: make(map[string]bool), statePath: statePath, ctx: ctx, cancel: cancel}
-	if err := m.reapPrevious(); err != nil {
+	m := &Manager{instances: make(map[string]*Instance), turns: make(map[string]bool), activeTurns: make(map[string]*activeTurn), queues: make(map[string][]QueuedTurn), journal: make(map[string][]JournalEvent), sequences: make(map[string]uint64), pendingRequests: make(map[string]map[string]json.RawMessage), eventSubscribers: make(map[string]map[chan JournalEvent]struct{}), statePath: statePath, ctx: ctx, cancel: cancel}
+	if err := m.restorePrevious(); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -62,8 +76,20 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 
 	initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if _, err := process.Call(initCtx, "initialize", initializeParams()); err != nil {
+	initializeResponse, err := process.Call(initCtx, "initialize", initializeParams())
+	if err != nil {
 		return nil, nil, fmt.Errorf("initialize ACP image: %w", err)
+	}
+	promptCapabilities := map[string]bool{}
+	var initialized struct {
+		Result struct {
+			AgentCapabilities struct {
+				PromptCapabilities map[string]bool `json:"promptCapabilities"`
+			} `json:"agentCapabilities"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(initializeResponse, &initialized) == nil {
+		promptCapabilities = initialized.Result.AgentCapabilities.PromptCapabilities
 	}
 
 	events, unsubscribe := process.Subscribe()
@@ -92,7 +118,14 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 		sessionID = envelope.Result.SessionID
 	}
 	replay := drain(events)
-	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: process.PID(), process: process}
+	var sessionEnvelope struct {
+		Result struct {
+			Modes         json.RawMessage `json:"modes"`
+			ConfigOptions json.RawMessage `json:"configOptions"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(response, &sessionEnvelope)
+	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: process.PID(), Turn: TurnIdle, PromptCapabilities: promptCapabilities, Modes: sessionEnvelope.Result.Modes, ConfigOptions: sessionEnvelope.Result.ConfigOptions, environment: req.Environment, process: process}
 	m.mu.Lock()
 	m.instances[req.Name] = instance
 	err = m.saveLocked()
@@ -101,6 +134,10 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 		return nil, nil, err
 	}
 	failed = false
+	m.observe(req.Name, process)
+	for _, payload := range replay {
+		m.recordEvent(req.Name, payload)
+	}
 	return cloneInstance(instance), replay, nil
 }
 
@@ -135,7 +172,7 @@ func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.R
 	events, unsubscribe := instance.process.Subscribe()
 	done := make(chan error, 1)
 	if !isMethod {
-		if err := instance.process.Write(frame); err != nil {
+		if err := m.Respond(name, frame); err != nil {
 			unsubscribe()
 			return nil, nil, err
 		}
@@ -243,6 +280,11 @@ func (m *Manager) Stop(ctx context.Context, name string) error {
 	m.mu.Lock()
 	delete(m.instances, name)
 	delete(m.turns, name)
+	delete(m.activeTurns, name)
+	delete(m.queues, name)
+	delete(m.journal, name)
+	delete(m.sequences, name)
+	delete(m.pendingRequests, name)
 	err := m.saveLocked()
 	m.mu.Unlock()
 	return err
@@ -312,17 +354,19 @@ type persistedState struct {
 }
 
 type persistedInstance struct {
-	Name      string `json:"name"`
-	Image     string `json:"image"`
-	SessionID string `json:"sessionId"`
-	CWD       string `json:"cwd"`
-	PID       int    `json:"pid"`
+	Name        string            `json:"name"`
+	Image       string            `json:"image"`
+	SessionID   string            `json:"sessionId"`
+	CWD         string            `json:"cwd"`
+	PID         int               `json:"pid"`
+	Queue       []QueuedTurn      `json:"queue,omitempty"`
+	Environment map[string]string `json:"environment,omitempty"`
 }
 
 func (m *Manager) saveLocked() error {
 	state := persistedState{}
 	for _, instance := range m.instances {
-		state.Instances = append(state.Instances, persistedInstance{Name: instance.Name, Image: instance.Image, SessionID: instance.SessionID, CWD: instance.CWD, PID: instance.PID})
+		state.Instances = append(state.Instances, persistedInstance{Name: instance.Name, Image: instance.Image, SessionID: instance.SessionID, CWD: instance.CWD, PID: instance.PID, Queue: append([]QueuedTurn(nil), m.queues[instance.Name]...), Environment: instance.environment})
 	}
 	if err := os.MkdirAll(filepath.Dir(m.statePath), 0o700); err != nil {
 		return err
@@ -335,7 +379,7 @@ func (m *Manager) saveLocked() error {
 	return os.Rename(tmp, m.statePath)
 }
 
-func (m *Manager) reapPrevious() error {
+func (m *Manager) restorePrevious() error {
 	data, err := os.ReadFile(m.statePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -350,5 +394,24 @@ func (m *Manager) reapPrevious() error {
 	for _, instance := range state.Instances {
 		_ = reapPID(instance.PID)
 	}
-	return os.Remove(m.statePath)
+	if err := os.Remove(m.statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, previous := range state.Instances {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		_, _, createErr := m.Create(ctx, "load", CreateRequest{Name: previous.Name, Image: previous.Image, SessionID: previous.SessionID, CWD: previous.CWD, Environment: previous.Environment})
+		cancel()
+		if createErr != nil {
+			continue
+		}
+		m.mu.Lock()
+		m.queues[previous.Name] = append([]QueuedTurn(nil), previous.Queue...)
+		if current := m.instances[previous.Name]; current != nil {
+			current.QueueDepth = len(previous.Queue)
+		}
+		_ = m.saveLocked()
+		m.mu.Unlock()
+		m.startNext(previous.Name)
+	}
+	return nil
 }
