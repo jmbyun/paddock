@@ -25,7 +25,7 @@ func ResolveImage(name string) (Image, error) {
 		return Image{}, fmt.Errorf("unsupported image %q", name)
 	}
 
-	envName := "ICOOP_IMAGE_" + strings.ToUpper(name) + "_COMMAND"
+	envName := "PADDOCK_IMAGE_" + strings.ToUpper(name) + "_COMMAND"
 	if override := strings.TrimSpace(os.Getenv(envName)); override != "" {
 		if strings.HasPrefix(override, "[") {
 			if err := json.Unmarshal([]byte(override), &command); err != nil {

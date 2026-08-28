@@ -16,12 +16,12 @@ from .models import Event, Image, Instance
 
 
 class EngineError(RuntimeError):
-    """The icoop Engine rejected a request."""
+    """The paddock Engine rejected a request."""
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
     def __init__(self, socket_path: str) -> None:
-        super().__init__("icoop")
+        super().__init__("paddock")
         self._socket_path = socket_path
 
     def connect(self) -> None:
@@ -81,7 +81,7 @@ class _NamedPipeSocket:
 
 class _NamedPipeHTTPConnection(http.client.HTTPConnection):
     def __init__(self, endpoint: str) -> None:
-        super().__init__("icoop")
+        super().__init__("paddock")
         suffix = endpoint.removeprefix("npipe://").removeprefix("//./pipe/").lstrip("/\\")
         self._pipe_path = rf"\\.\pipe\{suffix}"
 
@@ -92,17 +92,17 @@ class _NamedPipeHTTPConnection(http.client.HTTPConnection):
 
 
 def default_host() -> str:
-    configured = os.environ.get("ICOOP_HOST")
+    configured = os.environ.get("PADDOCK_HOST")
     if configured:
         return configured
     if sys.platform == "win32":
-        return "npipe:////./pipe/icoop_engine"
-    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/icoop-{os.getuid()}"
-    return f"unix://{runtime}/icoop.sock"
+        return "npipe:////./pipe/paddock_engine"
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/paddock-{os.getuid()}"
+    return f"unix://{runtime}/paddock.sock"
 
 
 class Client:
-    """Synchronous icoop Engine client.
+    """Synchronous paddock Engine client.
 
     TCP, Unix-domain socket, and Windows named-pipe endpoints are supported.
     """
@@ -242,7 +242,7 @@ class Client:
             message = json.loads(data).get("message")
         except (json.JSONDecodeError, AttributeError):
             message = data.decode(errors="replace")
-        raise EngineError(f"icoop Engine returned {response.status}: {message or response.reason}")
+        raise EngineError(f"paddock Engine returned {response.status}: {message or response.reason}")
 
 
 class AsyncClient:

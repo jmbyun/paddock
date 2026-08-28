@@ -1,4 +1,4 @@
-module gitlab.com/jmbyun/icoop
+module gitlab.com/jmbyun/paddock
 
 go 1.26.0
 

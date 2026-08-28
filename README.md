@@ -1,30 +1,30 @@
-# icoop
+# paddock
 
-icoop is a local daemon and command-line interface for running and managing
+paddock is a local daemon and command-line interface for running and managing
 ACP agents with a Docker-like workflow.
 
 ```text
-icoop CLI ─────┐
-               ├── HTTP API ── icoop daemon ── ACP agent processes
+paddock CLI ─────┐
+               ├── HTTP API ── paddock daemon ── ACP agent processes
 applications ──┘
 ```
 
 The initial built-in ACP images are `claude`, `codex`, and `opencode`. An ACP
 instance consists of an adapter process tree, working directory, environment,
 and provider-owned session. Conversation history remains in the underlying
-agent's session store; icoop persists only the metadata needed to manage
+agent's session store; paddock persists only the metadata needed to manage
 instances safely.
 
 ## CLI
 
 ```console
-icoop run --name my-agent --cwd /workspace claude
-icoop ps
-icoop exec my-agent '{"method":"session/prompt","params":{"prompt":[]}}'
-icoop logs --tail 100 --follow my-agent
-icoop stop my-agent
-icoop resume --name resumed --cwd /workspace --session SESSION_ID claude
-icoop load --name loaded --cwd /workspace --session SESSION_ID claude
+paddock run --name my-agent --cwd /workspace claude
+paddock ps
+paddock exec my-agent '{"method":"session/prompt","params":{"prompt":[]}}'
+paddock logs --tail 100 --follow my-agent
+paddock stop my-agent
+paddock resume --name resumed --cwd /workspace --session SESSION_ID claude
+paddock load --name loaded --cwd /workspace --session SESSION_ID claude
 ```
 
 `run`, `resume`, and `load` always create detached daemon-owned instances.
@@ -35,10 +35,10 @@ the provider's complete ACP history replay.
 
 ```text
 api/             versioned HTTP API contract
-cmd/icoop/       Go CLI and daemon entry point
+cmd/paddock/       Go CLI and daemon entry point
 internal/        private Go engine packages
-sdk/python/      Python package (`icoop-py`)
-sdk/js/          JavaScript/TypeScript package (`icoop`)
+sdk/python/      Python package (`paddock-py`)
+sdk/js/          JavaScript/TypeScript package (`paddock`)
 docs/            architecture and development documentation
 ```
 
@@ -48,16 +48,16 @@ OpenAPI document under `api/` is their shared contract.
 ## Start the daemon
 
 ```console
-go build -o bin/icoop ./cmd/icoop
-bin/icoop daemon
+go build -o bin/paddock ./cmd/paddock
+bin/paddock daemon
 ```
 
-By default, icoop uses a user-owned Unix socket on Linux/macOS and
-`npipe:////./pipe/icoop_engine` on Windows. Like Docker, clients select a
-different endpoint with `--host` or `ICOOP_HOST`:
+By default, paddock uses a user-owned Unix socket on Linux/macOS and
+`npipe:////./pipe/paddock_engine` on Windows. Like Docker, clients select a
+different endpoint with `--host` or `PADDOCK_HOST`:
 
 ```console
-ICOOP_HOST=tcp://127.0.0.1:4765 icoop ps
+PADDOCK_HOST=tcp://127.0.0.1:4765 paddock ps
 ```
 
 See [installation and service notes](docs/install.md) for platform details.
@@ -68,13 +68,13 @@ Linux and macOS users can install the latest self-hosted build and register a
 per-user daemon service in one command:
 
 ```console
-curl -fsSL https://icoop.byun.me/install.sh | sh
+curl -fsSL https://paddock.byun.me/install.sh | sh
 ```
 
 To uninstall:
 
 ```console
-curl -fsSL https://icoop.byun.me/install.sh | sh -s -- --uninstall
+curl -fsSL https://paddock.byun.me/install.sh | sh -s -- --uninstall
 ```
 
 The download website is deployed from this repository with `./dock.sh`. It

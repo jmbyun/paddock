@@ -12,5 +12,5 @@ daemon and CLI. Planned boundaries:
 - `transport`: Unix socket, Windows named-pipe, and optional TCP listeners
 
 ACP payloads should remain `json.RawMessage` unless the engine must interpret
-them. icoop is a supervisor and transport, not another complete ACP SDK.
+them. paddock is a supervisor and transport, not another complete ACP SDK.
 

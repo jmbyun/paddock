@@ -9,7 +9,7 @@ test:
 	go test ./...
 
 build:
-	go build -o bin/icoop ./cmd/icoop
+	go build -o bin/paddock ./cmd/paddock
 
 check-go:
 	go vet ./...

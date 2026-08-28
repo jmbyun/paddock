@@ -11,9 +11,9 @@ import (
 func defaultHost() string {
 	base := os.Getenv("XDG_RUNTIME_DIR")
 	if base == "" {
-		base = filepath.Join(os.TempDir(), "icoop-"+fmtUID())
+		base = filepath.Join(os.TempDir(), "paddock-"+fmtUID())
 	}
-	return "unix://" + filepath.Join(base, "icoop.sock")
+	return "unix://" + filepath.Join(base, "paddock.sock")
 }
 
 func fmtUID() string {

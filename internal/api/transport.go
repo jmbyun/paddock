@@ -14,7 +14,7 @@ func ResolveHost(flagValue string) string {
 	if flagValue != "" {
 		return flagValue
 	}
-	if value := os.Getenv("ICOOP_HOST"); value != "" {
+	if value := os.Getenv("PADDOCK_HOST"); value != "" {
 		return value
 	}
 	return defaultHost()
@@ -22,14 +22,14 @@ func ResolveHost(flagValue string) string {
 
 func DefaultStatePath() string {
 	if runtime.GOOS == "windows" {
-		return filepath.Join(os.Getenv("LOCALAPPDATA"), "icoop", "state.json")
+		return filepath.Join(os.Getenv("LOCALAPPDATA"), "paddock", "state.json")
 	}
 	base := os.Getenv("XDG_STATE_HOME")
 	if base == "" {
 		home, _ := os.UserHomeDir()
 		base = filepath.Join(home, ".local", "state")
 	}
-	return filepath.Join(base, "icoop", "state.json")
+	return filepath.Join(base, "paddock", "state.json")
 }
 
 func Listen(endpoint string) (net.Listener, error) {
@@ -41,7 +41,7 @@ func Listen(endpoint string) (net.Listener, error) {
 		}
 		if connection, err := net.DialTimeout("unix", path, 250*time.Millisecond); err == nil {
 			_ = connection.Close()
-			return nil, fmt.Errorf("icoop daemon is already listening on %s", endpoint)
+			return nil, fmt.Errorf("paddock daemon is already listening on %s", endpoint)
 		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return nil, err

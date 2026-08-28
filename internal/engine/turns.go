@@ -93,7 +93,7 @@ func (m *Manager) autoApprovePermission(name string, payload json.RawMessage) {
 	}
 	optionID := allowOptionID(envelope.Params.Options)
 	if optionID == "" {
-		m.syntheticEvent(name, "icoop/auto-approve", map[string]any{"state": "skipped", "id": requestID(envelope.ID)})
+		m.syntheticEvent(name, "paddock/auto-approve", map[string]any{"state": "skipped", "id": requestID(envelope.ID)})
 		return
 	}
 	result, err := json.Marshal(map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": optionID}})
@@ -108,7 +108,7 @@ func (m *Manager) autoApprovePermission(name string, payload json.RawMessage) {
 	if err := m.Respond(name, frame); err != nil {
 		return
 	}
-	m.syntheticEvent(name, "icoop/auto-approve", map[string]any{"state": "approved", "id": requestID(envelope.ID), "optionId": optionID})
+	m.syntheticEvent(name, "paddock/auto-approve", map[string]any{"state": "approved", "id": requestID(envelope.ID), "optionId": optionID})
 }
 
 // allowOptionID picks the approval option, or "" when none is identifiable.
@@ -159,7 +159,7 @@ func (m *Manager) SetAutoApprove(name string, enabled bool) (*InstanceSnapshot, 
 		}
 	}
 	m.mu.Unlock()
-	m.syntheticEvent(name, "icoop/auto-approve", map[string]any{"state": "setting", "enabled": enabled})
+	m.syntheticEvent(name, "paddock/auto-approve", map[string]any{"state": "setting", "enabled": enabled})
 	for _, payload := range pending {
 		m.autoApprovePermission(name, payload)
 	}
@@ -231,7 +231,7 @@ func (m *Manager) Enqueue(name string, params json.RawMessage, interrupt bool) (
 	// Carry the prompt itself: agents are not required to echo a new turn back
 	// as a user_message_chunk (Codex does not), so without this the journal has
 	// no record of what the user asked and a reloading client loses the message.
-	m.syntheticEvent(name, "icoop/queue", map[string]any{"action": "enqueued", "turnId": turn.ID, "params": turn.Params})
+	m.syntheticEvent(name, "paddock/queue", map[string]any{"action": "enqueued", "turnId": turn.ID, "params": turn.Params})
 	if shouldStart {
 		m.startNext(name)
 	} else if interrupt {
@@ -261,7 +261,7 @@ func (m *Manager) startNext(name string) {
 	m.mu.Unlock()
 
 	go func() {
-		m.syntheticEvent(name, "icoop/turn", map[string]any{"state": "running", "turnId": turn.ID})
+		m.syntheticEvent(name, "paddock/turn", map[string]any{"state": "running", "turnId": turn.ID})
 		var params map[string]any
 		_ = json.Unmarshal(turn.Params, &params)
 		params["sessionId"] = sessionID
@@ -280,7 +280,7 @@ func (m *Manager) startNext(name string) {
 		}
 		_ = m.saveLocked()
 		m.mu.Unlock()
-		m.syntheticEvent(name, "icoop/turn", map[string]any{"state": state, "turnId": turn.ID, "message": message})
+		m.syntheticEvent(name, "paddock/turn", map[string]any{"state": state, "turnId": turn.ID, "message": message})
 		m.startNext(name)
 	}()
 }
@@ -315,7 +315,7 @@ func (m *Manager) CancelTurn(name string, clearQueue bool) error {
 	case <-m.ctx.Done():
 		return m.ctx.Err()
 	}
-	m.syntheticEvent(name, "icoop/turn", map[string]any{"state": "cancelling", "turnId": active.id})
+	m.syntheticEvent(name, "paddock/turn", map[string]any{"state": "cancelling", "turnId": active.id})
 	return process.Write(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": sessionID}})
 }
 
@@ -347,7 +347,7 @@ func (m *Manager) Respond(name string, frame map[string]json.RawMessage) error {
 	instance.PendingRequests = len(m.pendingRequests[name])
 	_ = m.saveLocked()
 	m.mu.Unlock()
-	m.syntheticEvent(name, "icoop/request", map[string]any{"state": "answered", "id": id})
+	m.syntheticEvent(name, "paddock/request", map[string]any{"state": "answered", "id": id})
 	return nil
 }
 
@@ -396,7 +396,7 @@ func (m *Manager) SetConfigOption(name, configID string, value any) (*InstanceSn
 		_ = m.saveLocked()
 	}
 	m.mu.Unlock()
-	m.syntheticEvent(name, "icoop/config", map[string]any{"configId": configID, "value": value})
+	m.syntheticEvent(name, "paddock/config", map[string]any{"configId": configID, "value": value})
 	return m.Snapshot(name)
 }
 

@@ -1,12 +1,12 @@
 {
-  "name": "icoop-monorepo",
+  "name": "paddock-monorepo",
   "private": true,
   "workspaces": [
     "sdk/js"
   ],
   "scripts": {
-    "build:js": "npm --workspace icoop run build",
-    "check:js": "npm --workspace icoop run check"
+    "build:js": "npm --workspace paddock run build",
+    "check:js": "npm --workspace paddock run check"
   }
 }
 

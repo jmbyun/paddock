@@ -37,10 +37,10 @@ export class EngineError extends Error {
 }
 
 export function defaultHost(): string {
-  if (process.env.ICOOP_HOST) return process.env.ICOOP_HOST;
-  if (process.platform === "win32") return "npipe:////./pipe/icoop_engine";
-  const runtime = process.env.XDG_RUNTIME_DIR || `/tmp/icoop-${process.getuid?.() ?? 0}`;
-  return `unix://${runtime}/icoop.sock`;
+  if (process.env.PADDOCK_HOST) return process.env.PADDOCK_HOST;
+  if (process.platform === "win32") return "npipe:////./pipe/paddock_engine";
+  const runtime = process.env.XDG_RUNTIME_DIR || `/tmp/paddock-${process.getuid?.() ?? 0}`;
+  return `unix://${runtime}/paddock.sock`;
 }
 
 export class Client {
@@ -173,7 +173,7 @@ function checkResponse(response: IncomingMessage, data: Buffer): void {
   } catch {
     if (data.length) message = data.toString("utf8");
   }
-  throw new EngineError(`icoop Engine returned ${status}: ${message}`, status);
+  throw new EngineError(`paddock Engine returned ${status}: ${message}`, status);
 }
 
 export const VERSION = "0.1.0";

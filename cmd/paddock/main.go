@@ -12,15 +12,15 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gitlab.com/jmbyun/icoop/internal/api"
-	"gitlab.com/jmbyun/icoop/internal/engine"
+	"gitlab.com/jmbyun/paddock/internal/api"
+	"gitlab.com/jmbyun/paddock/internal/engine"
 )
 
 var version = "0.1.0-dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "icoop:", err)
+		fmt.Fprintln(os.Stderr, "paddock:", err)
 		os.Exit(1)
 	}
 }
@@ -31,7 +31,7 @@ func run(args []string) error {
 		return flag.ErrHelp
 	}
 	if args[0] == "version" || args[0] == "--version" {
-		fmt.Printf("icoop version %s\n", version)
+		fmt.Printf("paddock version %s\n", version)
 		return nil
 	}
 
@@ -79,7 +79,7 @@ func daemonCommand(args []string) error {
 	}
 	defer mgr.Close()
 
-	fmt.Fprintf(os.Stderr, "icoop daemon listening on %s\n", endpoint)
+	fmt.Fprintf(os.Stderr, "paddock daemon listening on %s\n", endpoint)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
@@ -96,7 +96,7 @@ func createCommand(mode string, args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: icoop %s --name NAME --cwd PATH%s IMAGE", mode, sessionUsage(mode))
+		return fmt.Errorf("usage: paddock %s --name NAME --cwd PATH%s IMAGE", mode, sessionUsage(mode))
 	}
 	if *name == "" {
 		return errors.New("--name is required")
@@ -156,7 +156,7 @@ func execCommand(args []string) error {
 		return err
 	}
 	if fs.NArg() != 2 {
-		return errors.New("usage: icoop exec NAME JSON")
+		return errors.New("usage: paddock exec NAME JSON")
 	}
 	var frame map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(fs.Arg(1)), &frame); err != nil {
@@ -175,7 +175,7 @@ func logsCommand(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("usage: icoop logs [--tail N] [--follow] NAME")
+		return errors.New("usage: paddock logs [--tail N] [--follow] NAME")
 	}
 	return api.NewClient(api.ResolveHost(*host)).Logs(context.Background(), fs.Arg(0), *tail, *follow, os.Stdout)
 }
@@ -187,7 +187,7 @@ func stopCommand(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("usage: icoop stop NAME")
+		return errors.New("usage: paddock stop NAME")
 	}
 	return api.NewClient(api.ResolveHost(*host)).Stop(context.Background(), fs.Arg(0))
 }
@@ -206,8 +206,8 @@ func printJSON(value any) error {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: icoop COMMAND [OPTIONS]")
+	fmt.Fprintln(w, "usage: paddock COMMAND [OPTIONS]")
 	fmt.Fprintln(w, "commands: daemon, run, ps, exec, logs, stop, resume, load, version")
-	fmt.Fprintln(w, "endpoint: --host, then ICOOP_HOST, then the platform default")
+	fmt.Fprintln(w, "endpoint: --host, then PADDOCK_HOST, then the platform default")
 	fmt.Fprintln(w, strings.TrimSpace(""))
 }

@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: site/Dockerfile
-    container_name: icoop-website
+    container_name: paddock-website
     restart: unless-stopped
     ports:
       - "0.0.0.0:3710:80"

@@ -255,7 +255,7 @@ func (p *ACPProcess) removePending(id int64) {
 func (p *ACPProcess) readStderr(r io.Reader) {
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
-		line, _ := json.Marshal(map[string]any{"method": "icoop/process-log", "params": map[string]string{"text": scanner.Text()}})
+		line, _ := json.Marshal(map[string]any{"method": "paddock/process-log", "params": map[string]string{"text": scanner.Text()}})
 		p.broadcast(line)
 	}
 }

@@ -13,17 +13,17 @@ import (
 )
 
 func TestManagerLifecycle(t *testing.T) {
-	if os.Getenv("ICOOP_FAKE_ACP") == "1" {
+	if os.Getenv("PADDOCK_FAKE_ACP") == "1" {
 		fakeACP()
 		os.Exit(0)
 	}
-	t.Setenv("ICOOP_FAKE_ACP", "1")
+	t.Setenv("PADDOCK_FAKE_ACP", "1")
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	command, _ := json.Marshal([]string{executable, "-test.run=TestManagerLifecycle"})
-	t.Setenv("ICOOP_IMAGE_CLAUDE_COMMAND", string(command))
+	t.Setenv("PADDOCK_IMAGE_CLAUDE_COMMAND", string(command))
 
 	manager, err := NewManager(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
@@ -95,17 +95,17 @@ loop:
 }
 
 func TestManagerQueueInterruptAndPendingRequest(t *testing.T) {
-	if os.Getenv("ICOOP_FAKE_ACP") == "1" {
+	if os.Getenv("PADDOCK_FAKE_ACP") == "1" {
 		fakeACP()
 		os.Exit(0)
 	}
-	t.Setenv("ICOOP_FAKE_ACP", "1")
+	t.Setenv("PADDOCK_FAKE_ACP", "1")
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	command, _ := json.Marshal([]string{executable, "-test.run=TestManagerQueueInterruptAndPendingRequest"})
-	t.Setenv("ICOOP_IMAGE_CLAUDE_COMMAND", string(command))
+	t.Setenv("PADDOCK_IMAGE_CLAUDE_COMMAND", string(command))
 	manager, err := NewManager(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -176,17 +176,17 @@ func TestManagerQueueInterruptAndPendingRequest(t *testing.T) {
 }
 
 func TestManagerAutoApprovePermission(t *testing.T) {
-	if os.Getenv("ICOOP_FAKE_ACP") == "1" {
+	if os.Getenv("PADDOCK_FAKE_ACP") == "1" {
 		fakeACP()
 		os.Exit(0)
 	}
-	t.Setenv("ICOOP_FAKE_ACP", "1")
+	t.Setenv("PADDOCK_FAKE_ACP", "1")
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	command, _ := json.Marshal([]string{executable, "-test.run=TestManagerAutoApprovePermission"})
-	t.Setenv("ICOOP_IMAGE_CLAUDE_COMMAND", string(command))
+	t.Setenv("PADDOCK_IMAGE_CLAUDE_COMMAND", string(command))
 	manager, err := NewManager(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)

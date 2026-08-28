@@ -326,7 +326,7 @@ func validateCreate(mode string, req CreateRequest) error {
 func initializeParams() map[string]any {
 	return map[string]any{
 		"protocolVersion":    1,
-		"clientInfo":         map[string]string{"name": "icoop", "title": "icoop", "version": "0.1.0"},
+		"clientInfo":         map[string]string{"name": "paddock", "title": "paddock", "version": "0.1.0"},
 		"clientCapabilities": map[string]any{"fs": map[string]bool{"readTextFile": false, "writeTextFile": false}, "terminal": false},
 	}
 }

@@ -3,5 +3,5 @@
 package api
 
 func defaultHost() string {
-	return "npipe:////./pipe/icoop_engine"
+	return "npipe:////./pipe/paddock_engine"
 }

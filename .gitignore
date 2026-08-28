@@ -22,8 +22,8 @@ sdk/js/lib/
 .idea/
 .vscode/
 
-# Local icoop runtime state
-.icoop/
+# Local paddock runtime state
+.paddock/
 
 # Locally built website release assets
 /site/downloads/

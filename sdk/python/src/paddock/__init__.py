@@ -1,4 +1,4 @@
-"""Python client for the icoop Engine API."""
+"""Python client for the paddock Engine API."""
 
 from .client import AsyncClient, Client
 from .models import Event, Instance

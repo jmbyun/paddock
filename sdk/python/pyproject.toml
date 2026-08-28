@@ -3,9 +3,9 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "icoop-py"
+name = "paddock-py"
 version = "0.1.0"
-description = "Python client for the icoop ACP instance engine"
+description = "Python client for the paddock ACP instance engine"
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "Jeongmin Byun" }]
@@ -14,4 +14,4 @@ dependencies = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/icoop"]
+packages = ["src/paddock"]

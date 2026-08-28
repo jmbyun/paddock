@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"gitlab.com/jmbyun/icoop/internal/engine"
+	"gitlab.com/jmbyun/paddock/internal/engine"
 )
 
 func Serve(ctx context.Context, listener net.Listener, manager *engine.Manager) error {
@@ -192,7 +192,7 @@ func createHandler(manager *engine.Manager, mode string) http.HandlerFunc {
 		for _, payload := range replay {
 			_ = json.NewEncoder(w).Encode(engine.StreamEvent{Instance: instance.Name, Payload: payload})
 		}
-		payload, _ := json.Marshal(map[string]any{"method": "icoop/instance", "params": instance})
+		payload, _ := json.Marshal(map[string]any{"method": "paddock/instance", "params": instance})
 		_ = json.NewEncoder(w).Encode(engine.StreamEvent{Instance: instance.Name, Payload: payload})
 	}
 }
@@ -280,7 +280,7 @@ func stream(w http.ResponseWriter, name string, events <-chan json.RawMessage, d
 			}
 		case err := <-done:
 			if err != nil {
-				payload, _ := json.Marshal(map[string]any{"method": "icoop/error", "params": map[string]string{"message": err.Error()}})
+				payload, _ := json.Marshal(map[string]any{"method": "paddock/error", "params": map[string]string{"message": err.Error()}})
 				_ = enc.Encode(engine.StreamEvent{Instance: name, Payload: payload})
 			}
 			return

@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"gitlab.com/jmbyun/icoop/internal/engine"
+	"gitlab.com/jmbyun/paddock/internal/engine"
 )
 
 func TestLocalTransportPing(t *testing.T) {
 	endpoint := defaultHost()
 	if runtime.GOOS != "windows" {
-		endpoint = "unix://" + filepath.Join(t.TempDir(), "icoop.sock")
+		endpoint = "unix://" + filepath.Join(t.TempDir(), "paddock.sock")
 	}
 	listener, err := Listen(endpoint)
 	if err != nil {

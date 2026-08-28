@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gitlab.com/jmbyun/icoop/internal/engine"
+	"gitlab.com/jmbyun/paddock/internal/engine"
 )
 
 type Client struct {
@@ -22,7 +22,7 @@ type Client struct {
 
 func NewClient(endpoint string) *Client {
 	transport := &http.Transport{}
-	base := "http://icoop/v1"
+	base := "http://paddock/v1"
 	if strings.HasPrefix(endpoint, "unix://") {
 		path := strings.TrimPrefix(endpoint, "unix://")
 		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {

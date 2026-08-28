@@ -1,7 +1,7 @@
 {
-  "name": "icoop",
+  "name": "paddock",
   "version": "0.1.0",
-  "description": "JavaScript client for the icoop ACP instance engine",
+  "description": "JavaScript client for the paddock ACP instance engine",
   "type": "module",
   "private": true,
   "files": [
