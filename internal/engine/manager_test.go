@@ -168,6 +168,11 @@ func TestManagerQueueInterruptAndPendingRequest(t *testing.T) {
 	if !strings.Contains(joined, `"state":"cancelling"`) || !strings.Contains(joined, "permission") {
 		t.Fatalf("journal missed turn state or permission: %s", joined)
 	}
+	// Agents are not required to echo a new turn back, so the enqueued event is
+	// the only record of the prompt a reloading client can rebuild from.
+	if !strings.Contains(joined, `"action":"enqueued"`) || !strings.Contains(joined, `"text":"slow"`) {
+		t.Fatalf("journal missed the enqueued prompt: %s", joined)
+	}
 }
 
 func TestManagerAutoApprovePermission(t *testing.T) {

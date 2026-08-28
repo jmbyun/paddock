@@ -228,7 +228,10 @@ func (m *Manager) Enqueue(name string, params json.RawMessage, interrupt bool) (
 	_ = m.saveLocked()
 	shouldStart := active == nil
 	m.mu.Unlock()
-	m.syntheticEvent(name, "icoop/queue", map[string]any{"action": "enqueued", "turnId": turn.ID})
+	// Carry the prompt itself: agents are not required to echo a new turn back
+	// as a user_message_chunk (Codex does not), so without this the journal has
+	// no record of what the user asked and a reloading client loses the message.
+	m.syntheticEvent(name, "icoop/queue", map[string]any{"action": "enqueued", "turnId": turn.ID, "params": turn.Params})
 	if shouldStart {
 		m.startNext(name)
 	} else if interrupt {
