@@ -7,7 +7,7 @@ import json
 import os
 import socket
 import sys
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
@@ -117,8 +117,9 @@ class Client:
         name: str,
         cwd: str | os.PathLike[str] | None = None,
         environment: Mapping[str, str] | None = None,
+        mcp_servers: Sequence[Mapping[str, Any]] | None = None,
     ) -> Instance:
-        return self._create("", image, name, cwd, None, environment)
+        return self._create("", image, name, cwd, None, environment, mcp_servers)
 
     def resume(
         self,
@@ -128,8 +129,9 @@ class Client:
         session: str,
         cwd: str | os.PathLike[str] | None = None,
         environment: Mapping[str, str] | None = None,
+        mcp_servers: Sequence[Mapping[str, Any]] | None = None,
     ) -> Instance:
-        return self._create("resume", image, name, cwd, session, environment)
+        return self._create("resume", image, name, cwd, session, environment, mcp_servers)
 
     def load(
         self,
@@ -139,8 +141,9 @@ class Client:
         session: str,
         cwd: str | os.PathLike[str] | None = None,
         environment: Mapping[str, str] | None = None,
+        mcp_servers: Sequence[Mapping[str, Any]] | None = None,
     ) -> Iterator[Event]:
-        body = self._create_body(image, name, cwd, session, environment)
+        body = self._create_body(image, name, cwd, session, environment, mcp_servers)
         return self._stream("POST", "/instances/load", body)
 
     def ps(self) -> list[Instance]:
@@ -176,8 +179,9 @@ class Client:
         cwd: str | os.PathLike[str] | None,
         session: str | None,
         environment: Mapping[str, str] | None,
+        mcp_servers: Sequence[Mapping[str, Any]] | None = None,
     ) -> Instance:
-        body = self._create_body(image, name, cwd, session, environment)
+        body = self._create_body(image, name, cwd, session, environment, mcp_servers)
         path = "/instances" + (f"/{mode}" if mode else "")
         response = self._request("POST", path, body)
         try:
@@ -193,6 +197,7 @@ class Client:
         cwd: str | os.PathLike[str] | None,
         session: str | None,
         environment: Mapping[str, str] | None,
+        mcp_servers: Sequence[Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "name": name,
@@ -203,6 +208,8 @@ class Client:
             body["sessionId"] = session
         if environment:
             body["environment"] = dict(environment)
+        if mcp_servers:
+            body["mcpServers"] = [dict(server) for server in mcp_servers]
         return body
 
     def _stream(self, method: str, path: str, body: Any | None = None) -> Iterator[Event]:

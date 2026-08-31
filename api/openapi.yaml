@@ -381,6 +381,16 @@ components:
           type: object
           additionalProperties:
             type: string
+        mcpServers:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+          description: >-
+            ACP MCP server definitions, preserved in their provider-defined
+            shape. They belong to the instance: the daemon declares them on
+            session/new, session/load, and session/resume, and again whenever it
+            reconnects the session itself.
     ReconnectRequest:
       allOf:
         - $ref: "#/components/schemas/RunRequest"

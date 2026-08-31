@@ -43,6 +43,9 @@ and authentication is a later API concern.
 - The CLI resolves omitted `--cwd` to its current directory before calling the API.
 - Only one `exec` turn may be active per instance; conflicts return HTTP 409.
 - The daemon injects the instance's provider session ID into `session/*` params.
+- MCP servers are instance-level. They are declared verbatim on `session/new`,
+  `session/load`, and `session/resume`, so every reconnect — including the
+  temporary process behind `logs` — offers the agent the same tools.
 - An exec stream ends at the JSON-RPC response matching its generated request ID.
 - Client disconnection does not transfer process ownership away from the daemon.
 - Daemon startup reaps process trees recorded by a previous daemon generation.

@@ -283,8 +283,10 @@ func fakeACP() {
 		case "initialize":
 			fakeResult(request.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}})
 		case "session/new":
+			fakeMCPServers(request.Params)
 			fakeResult(request.ID, map[string]any{"sessionId": "session-1"})
 		case "session/load":
+			fakeMCPServers(request.Params)
 			fakeUpdate("user_message_chunk", "old question")
 			fakeUpdate("agent_message_chunk", "old answer")
 			fakeResult(request.ID, map[string]any{})
@@ -339,6 +341,20 @@ func fakeACP() {
 	}
 }
 
+// fakeMCPServers reports the servers the daemon declared, so a test can assert
+// on what the agent was actually told rather than on what was requested.
+func fakeMCPServers(params json.RawMessage) {
+	var declared struct {
+		MCPServers []struct {
+			Name string `json:"name"`
+		} `json:"mcpServers"`
+	}
+	_ = json.Unmarshal(params, &declared)
+	for _, server := range declared.MCPServers {
+		fakeUpdate("agent_message_chunk", "mcp:"+server.Name)
+	}
+}
+
 func fakeResult(id int64, result any) {
 	data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 	fmt.Println(string(data))
@@ -354,4 +370,67 @@ func fakeUpdate(kind, text string) {
 		},
 	})
 	fmt.Println(string(data))
+}
+
+func TestManagerDeclaresMCPServersOnEverySession(t *testing.T) {
+	if os.Getenv("PADDOCK_FAKE_ACP") == "1" {
+		fakeACP()
+		os.Exit(0)
+	}
+	t.Setenv("PADDOCK_FAKE_ACP", "1")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, _ := json.Marshal([]string{executable, "-test.run=TestManagerDeclaresMCPServersOnEverySession"})
+	t.Setenv("PADDOCK_IMAGE_CLAUDE_COMMAND", string(command))
+
+	manager, err := NewManager(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	server := json.RawMessage(`{"name":"quest","command":"/usr/bin/python3","args":["/app/mail_mcp.py"]}`)
+	_, replay, err := manager.Create(ctx, "run", CreateRequest{
+		Name: "mcp", Image: "claude", CWD: t.TempDir(), MCPServers: []json.RawMessage{server},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsText(replay, "mcp:quest") {
+		t.Fatalf("session/new did not receive the MCP server: %s", joinRaw(replay))
+	}
+
+	// The instance owns the servers: reconnecting for history has to declare
+	// them again, or a replayed conversation comes back without its tools.
+	history, temporary, err := manager.Logs(ctx, "mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = temporary.Stop(ctx)
+	if !containsText(history, "mcp:quest") {
+		t.Fatalf("session/load did not receive the MCP server: %s", joinRaw(history))
+	}
+
+	if _, _, err := manager.Create(ctx, "run", CreateRequest{
+		Name: "broken", Image: "claude", CWD: t.TempDir(),
+		MCPServers: []json.RawMessage{json.RawMessage(`"quest"`)},
+	}); err == nil {
+		t.Fatal("a non-object MCP server entry must be rejected")
+	}
+}
+
+func containsText(events []json.RawMessage, want string) bool {
+	return strings.Contains(joinRaw(events), want)
+}
+
+func joinRaw(events []json.RawMessage) string {
+	parts := make([]string, len(events))
+	for i := range events {
+		parts[i] = string(events[i])
+	}
+	return strings.Join(parts, "\n")
 }

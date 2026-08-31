@@ -95,7 +95,7 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 	events, unsubscribe := process.Subscribe()
 	defer unsubscribe()
 	method := "session/new"
-	params := map[string]any{"cwd": req.CWD, "mcpServers": []any{}}
+	params := map[string]any{"cwd": req.CWD, "mcpServers": mcpServersParam(req.MCPServers)}
 	if mode != "run" {
 		method = "session/" + mode
 		params["sessionId"] = req.SessionID
@@ -125,7 +125,7 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 		} `json:"result"`
 	}
 	_ = json.Unmarshal(response, &sessionEnvelope)
-	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: process.PID(), Turn: TurnIdle, PromptCapabilities: promptCapabilities, Modes: sessionEnvelope.Result.Modes, ConfigOptions: sessionEnvelope.Result.ConfigOptions, environment: req.Environment, process: process}
+	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: process.PID(), Turn: TurnIdle, PromptCapabilities: promptCapabilities, Modes: sessionEnvelope.Result.Modes, ConfigOptions: sessionEnvelope.Result.ConfigOptions, environment: req.Environment, mcpServers: req.MCPServers, process: process}
 	m.mu.Lock()
 	m.instances[req.Name] = instance
 	err = m.saveLocked()
@@ -233,7 +233,7 @@ func (m *Manager) Logs(ctx context.Context, name string) ([]json.RawMessage, *AC
 	if err != nil {
 		return nil, nil, err
 	}
-	p, err := StartACP(m.ctx, image, instance.CWD, nil)
+	p, err := StartACP(m.ctx, image, instance.CWD, instance.environment)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -244,7 +244,7 @@ func (m *Manager) Logs(ctx context.Context, name string) ([]json.RawMessage, *AC
 		return nil, nil, err
 	}
 	events, unsubscribe := p.Subscribe()
-	if _, err := p.Call(initCtx, "session/load", map[string]any{"sessionId": instance.SessionID, "cwd": instance.CWD, "mcpServers": []any{}}); err != nil {
+	if _, err := p.Call(initCtx, "session/load", map[string]any{"sessionId": instance.SessionID, "cwd": instance.CWD, "mcpServers": mcpServersParam(instance.mcpServers)}); err != nil {
 		unsubscribe()
 		_ = p.Stop(context.Background())
 		return nil, nil, err
@@ -320,7 +320,23 @@ func validateCreate(mode string, req CreateRequest) error {
 	if mode != "run" && req.SessionID == "" {
 		return errors.New("sessionId is required")
 	}
+	for _, server := range req.MCPServers {
+		var object map[string]any
+		if json.Unmarshal(server, &object) != nil {
+			return errors.New("each mcpServers entry must be a JSON object")
+		}
+	}
 	return nil
+}
+
+// mcpServersParam keeps the ACP field present even when there is nothing to
+// declare: a nil slice marshals to null, and an agent handed null where it
+// expects a list is entitled to refuse the session.
+func mcpServersParam(servers []json.RawMessage) []json.RawMessage {
+	if len(servers) == 0 {
+		return []json.RawMessage{}
+	}
+	return servers
 }
 
 func initializeParams() map[string]any {
@@ -361,12 +377,13 @@ type persistedInstance struct {
 	PID         int               `json:"pid"`
 	Queue       []QueuedTurn      `json:"queue,omitempty"`
 	Environment map[string]string `json:"environment,omitempty"`
+	MCPServers  []json.RawMessage `json:"mcpServers,omitempty"`
 }
 
 func (m *Manager) saveLocked() error {
 	state := persistedState{}
 	for _, instance := range m.instances {
-		state.Instances = append(state.Instances, persistedInstance{Name: instance.Name, Image: instance.Image, SessionID: instance.SessionID, CWD: instance.CWD, PID: instance.PID, Queue: append([]QueuedTurn(nil), m.queues[instance.Name]...), Environment: instance.environment})
+		state.Instances = append(state.Instances, persistedInstance{Name: instance.Name, Image: instance.Image, SessionID: instance.SessionID, CWD: instance.CWD, PID: instance.PID, Queue: append([]QueuedTurn(nil), m.queues[instance.Name]...), Environment: instance.environment, MCPServers: instance.mcpServers})
 	}
 	if err := os.MkdirAll(filepath.Dir(m.statePath), 0o700); err != nil {
 		return err
@@ -399,7 +416,7 @@ func (m *Manager) restorePrevious() error {
 	}
 	for _, previous := range state.Instances {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		_, _, createErr := m.Create(ctx, "load", CreateRequest{Name: previous.Name, Image: previous.Image, SessionID: previous.SessionID, CWD: previous.CWD, Environment: previous.Environment})
+		_, _, createErr := m.Create(ctx, "load", CreateRequest{Name: previous.Name, Image: previous.Image, SessionID: previous.SessionID, CWD: previous.CWD, Environment: previous.Environment, MCPServers: previous.MCPServers})
 		cancel()
 		if createErr != nil {
 			continue

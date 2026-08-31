@@ -92,11 +92,12 @@ func createCommand(mode string, args []string) error {
 	cwd := fs.String("cwd", "", "absolute working directory")
 	session := fs.String("session", "", "provider session ID")
 	host := fs.String("host", "", "daemon endpoint")
+	mcp := fs.String("mcp", "", "ACP MCP servers as a JSON array, or @FILE")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: paddock %s --name NAME --cwd PATH%s IMAGE", mode, sessionUsage(mode))
+		return fmt.Errorf("usage: paddock %s --name NAME --cwd PATH%s [--mcp JSON] IMAGE", mode, sessionUsage(mode))
 	}
 	if *name == "" {
 		return errors.New("--name is required")
@@ -117,7 +118,11 @@ func createCommand(mode string, args []string) error {
 	}
 
 	client := api.NewClient(api.ResolveHost(*host))
-	req := engine.CreateRequest{Name: *name, Image: fs.Arg(0), CWD: abs, SessionID: *session}
+	servers, err := readMCPServers(*mcp)
+	if err != nil {
+		return err
+	}
+	req := engine.CreateRequest{Name: *name, Image: fs.Arg(0), CWD: abs, SessionID: *session, MCPServers: servers}
 	if mode == "load" {
 		return client.CreateStream(context.Background(), mode, req, os.Stdout)
 	}
@@ -126,6 +131,28 @@ func createCommand(mode string, args []string) error {
 		return err
 	}
 	return printJSON(instance)
+}
+
+// readMCPServers accepts the servers inline or as @FILE, because a stdio server
+// definition with its argv and environment is past the length where pasting it
+// into a shell stays readable.
+func readMCPServers(value string) ([]json.RawMessage, error) {
+	if value == "" {
+		return nil, nil
+	}
+	data := []byte(value)
+	if strings.HasPrefix(value, "@") {
+		contents, err := os.ReadFile(strings.TrimPrefix(value, "@"))
+		if err != nil {
+			return nil, err
+		}
+		data = contents
+	}
+	var servers []json.RawMessage
+	if err := json.Unmarshal(data, &servers); err != nil {
+		return nil, fmt.Errorf("--mcp must be a JSON array of server objects: %w", err)
+	}
+	return servers, nil
 }
 
 func psCommand(args []string) error {

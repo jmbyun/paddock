@@ -19,6 +19,7 @@ instances safely.
 
 ```console
 paddock run --name my-agent --cwd /workspace claude
+paddock run --name with-tools --cwd /workspace --mcp @mcp.json claude
 paddock ps
 paddock exec my-agent '{"method":"session/prompt","params":{"prompt":[]}}'
 paddock logs --tail 100 --follow my-agent
@@ -30,6 +31,11 @@ paddock load --name loaded --cwd /workspace --session SESSION_ID claude
 `run`, `resume`, and `load` always create detached daemon-owned instances.
 `resume` reconnects without replaying history; `load` reconnects and streams
 the provider's complete ACP history replay.
+
+MCP servers passed with `--mcp` (`mcpServers` in the API) belong to the
+instance, not to one session opening: the daemon declares them again on every
+session it opens for that instance, including history replays and the
+reconnects it performs after its own restart.
 
 ## Monorepo
 

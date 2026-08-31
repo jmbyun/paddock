@@ -21,6 +21,8 @@ export interface CreateOptions {
   name: string;
   cwd?: string;
   environment?: Readonly<Record<string, string>>;
+  /** ACP MCP server definitions, declared on every session the instance opens. */
+  mcpServers?: ReadonlyArray<Readonly<Record<string, unknown>>>;
 }
 
 export interface ReconnectOptions extends CreateOptions {
@@ -87,6 +89,7 @@ export class Client {
       image,
       cwd: options.cwd ?? process.cwd(),
       ...(options.environment ? { environment: options.environment } : {}),
+      ...(options.mcpServers?.length ? { mcpServers: options.mcpServers } : {}),
       ...(hasSession(options) ? { sessionId: options.session } : {}),
     };
   }

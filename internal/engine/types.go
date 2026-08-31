@@ -35,7 +35,11 @@ type Instance struct {
 	// Deliberately absent from persistedInstance: it resets on daemon restart.
 	AutoApprove bool `json:"autoApprove"`
 	environment map[string]string
-	process     *ACPProcess
+	// mcpServers belongs to the instance, not to one session opening: `logs`
+	// and post-restart reconnects have to hand the agent the same servers, or
+	// a replayed conversation loses the tools it was held with.
+	mcpServers []json.RawMessage
+	process    *ACPProcess
 }
 
 type TurnState string
@@ -82,6 +86,9 @@ type CreateRequest struct {
 	CWD         string            `json:"cwd"`
 	SessionID   string            `json:"sessionId,omitempty"`
 	Environment map[string]string `json:"environment,omitempty"`
+	// MCPServers are ACP MCP server definitions, kept in their provider-defined
+	// shape and passed through to session/new, session/load, and session/resume.
+	MCPServers []json.RawMessage `json:"mcpServers,omitempty"`
 }
 
 type StreamEvent struct {
