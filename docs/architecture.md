@@ -11,7 +11,29 @@ paddock stores instance metadata only; `load` and `logs` obtain history through
 ACP `session/load`. ACP `session/resume` reconnects without replay.
 
 Stopped instances disappear from the active registry and their names may be
-reused immediately. Their provider sessions are not deleted.
+reused immediately. Their provider sessions are not deleted, and `sessions`
+finds them again.
+
+Session discovery is scoped to a working directory. ACP scopes `session/list`
+that way, every agent organises its history that way, and a client asking "what
+was I doing in this project" is asking the same question. A listing without a
+directory is possible but partial.
+
+Two sources sit behind one call. claude transcripts and codex rollouts are read
+directly for the session identifier, working directory, and title: no adapter
+process, cheap enough for an interactive client, and available with no agent
+running. Reading them is bounded rather than exhaustive — candidates are ordered
+by last write and a query stops at a file and byte budget per image, so a
+directory with little in it cannot cost an account's entire history, and
+truncation only ever drops the oldest sessions. opencode keeps its history in a
+database, which paddock does not open; it is asked over ACP `session/list`,
+starting an adapter for the question and stopping it after. Nothing is written
+back to either kind of store.
+
+An image that cannot answer — not installed, or asked without the directory it
+needs — is left out of the listing rather than failing it, so one agent's
+absence does not cost the others. Naming exactly one image is the exception: a
+client that specific is given the reason.
 
 ## Components
 
@@ -43,6 +65,10 @@ and authentication is a later API concern.
 - The CLI resolves omitted `--cwd` to its current directory before calling the API.
 - Only one `exec` turn may be active per instance; conflicts return HTTP 409.
 - The daemon injects the instance's provider session ID into `session/*` params.
+- `load` and `resume` require an image that advertises `loadSession` on
+  initialize. The daemon remembers each image's answer for the rest of its
+  generation, so a repeat attempt is refused without starting an adapter, and
+  reports it on both instances and listed sessions.
 - MCP servers are instance-level. They are declared verbatim on `session/new`,
   `session/load`, and `session/resume`, so every reconnect — including the
   temporary process behind `logs` — offers the agent the same tools.

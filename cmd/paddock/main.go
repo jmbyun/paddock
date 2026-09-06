@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gitlab.com/jmbyun/paddock/internal/api"
 	"gitlab.com/jmbyun/paddock/internal/engine"
@@ -44,6 +45,8 @@ func run(args []string) error {
 		return createCommand(args[0], args[1:])
 	case "ps":
 		return psCommand(args[1:])
+	case "sessions":
+		return sessionsCommand(args[1:])
 	case "exec":
 		return execCommand(args[1:])
 	case "logs":
@@ -176,6 +179,52 @@ func psCommand(args []string) error {
 	return nil
 }
 
+func sessionsCommand(args []string) error {
+	fs := flag.NewFlagSet("sessions", flag.ContinueOnError)
+	host := fs.String("host", "", "daemon endpoint")
+	image := fs.String("image", "", "restrict to one image")
+	cwd := fs.String("cwd", "", "working directory to list sessions for; defaults to the current one")
+	all := fs.Bool("all", false, "every working directory, for the images that can answer without one")
+	limit := fs.Int("limit", 0, "maximum number of sessions")
+	jsonOutput := fs.Bool("json", false, "print JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	// Defaulting to the current directory rather than to everything matches
+	// what the agents themselves do, and is the only way opencode can answer.
+	if *cwd == "" && !*all {
+		here, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		*cwd = here
+	}
+	if *cwd != "" {
+		abs, err := filepath.Abs(*cwd)
+		if err != nil {
+			return err
+		}
+		*cwd = abs
+	}
+	var images []string
+	if *image != "" {
+		images = []string{*image}
+	}
+	query := engine.SessionQuery{Images: images, CWD: *cwd, Limit: *limit}
+	sessions, err := api.NewClient(api.ResolveHost(*host)).Sessions(context.Background(), query)
+	if err != nil {
+		return err
+	}
+	if *jsonOutput {
+		return printJSON(sessions)
+	}
+	fmt.Println("SESSION ID\tIMAGE\tUPDATED\tCWD\tTITLE")
+	for _, session := range sessions {
+		fmt.Printf("%s\t%s\t%s\t%s\t%s\n", session.SessionID, session.Image, session.UpdatedAt.Local().Format(time.RFC3339), session.CWD, session.Title)
+	}
+	return nil
+}
+
 func execCommand(args []string) error {
 	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
 	host := fs.String("host", "", "daemon endpoint")
@@ -234,7 +283,7 @@ func printJSON(value any) error {
 
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "usage: paddock COMMAND [OPTIONS]")
-	fmt.Fprintln(w, "commands: daemon, run, ps, exec, logs, stop, resume, load, version")
+	fmt.Fprintln(w, "commands: daemon, run, ps, sessions, exec, logs, stop, resume, load, version")
 	fmt.Fprintln(w, "endpoint: --host, then PADDOCK_HOST, then the platform default")
 	fmt.Fprintln(w, strings.TrimSpace(""))
 }

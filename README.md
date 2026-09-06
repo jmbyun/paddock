@@ -21,6 +21,7 @@ instances safely.
 paddock run --name my-agent --cwd /workspace claude
 paddock run --name with-tools --cwd /workspace --mcp @mcp.json claude
 paddock ps
+paddock sessions --cwd /workspace
 paddock exec my-agent '{"method":"session/prompt","params":{"prompt":[]}}'
 paddock logs --tail 100 --follow my-agent
 paddock stop my-agent
@@ -30,7 +31,26 @@ paddock load --name loaded --cwd /workspace --session SESSION_ID claude
 
 `run`, `resume`, and `load` always create detached daemon-owned instances.
 `resume` reconnects without replaying history; `load` reconnects and streams
-the provider's complete ACP history replay.
+the provider's complete ACP history replay. An image that does not offer
+`loadSession` is refused both, and says so instead of failing partway through a
+reconnect.
+
+`sessions` lists the conversations already in the agents' own history —
+including the ones behind instances that have since been stopped — so a client
+can offer one to reopen. It comes back newest activity first with a title, which
+is all `load` needs besides a new instance name.
+
+A listing is scoped to a working directory, and defaults to the current one.
+That is not a convenience: ACP scopes `session/list` to a directory, every agent
+organises its history the same way, and it is the question worth asking. Pass
+`--all` for every directory, which the file-backed images can answer and
+`opencode` cannot.
+
+`claude` and `codex` write transcripts paddock reads directly, which costs
+nothing and works with no agent running. `opencode` keeps its history in a
+database that is none of paddock's business, so it is asked over ACP
+`session/list` instead — correct for the same reason it is slower, since it
+starts an adapter to ask. Nothing is ever written back to any of them.
 
 MCP servers passed with `--mcp` (`mcpServers` in the API) belong to the
 instance, not to one session opening: the daemon declares them again on every

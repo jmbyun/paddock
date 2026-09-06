@@ -1,6 +1,11 @@
 package api
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"gitlab.com/jmbyun/paddock/internal/engine"
@@ -52,5 +57,72 @@ func TestPageEvents(t *testing.T) {
 	// Paging must never disturb the journal it reads from.
 	if len(full) != 8 || full[0].Sequence != 1 {
 		t.Fatalf("pageEvents mutated its input: %v", sequences(full))
+	}
+}
+
+// TestSessionsHandler covers the route a client uses to offer a previous
+// conversation: the query has to reach the scanner, and an image with no
+// readable history has to come back as a client error rather than an empty list
+// that looks like the account has never run one.
+func TestSessionsHandler(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, "claude"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	transcript := filepath.Join(root, "claude", "projects", "-tmp-one", "session-a.jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := `{"type":"user","cwd":"/tmp/one","message":{"role":"user","content":"a previous conversation"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	manager, err := engine.NewManager(filepath.Join(root, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	server := httptest.NewServer(handler(manager))
+	defer server.Close()
+
+	response, err := http.Get(server.URL + "/v1/sessions?cwd=/tmp/one&image=claude&image=codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var sessions []engine.Session
+	if err := json.NewDecoder(response.Body).Decode(&sessions); err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 || sessions[0].SessionID != "session-a" || sessions[0].Image != "claude" {
+		t.Fatalf("unexpected sessions: %#v", sessions)
+	}
+	if sessions[0].LoadSession != nil {
+		t.Fatalf("no instance has run, so the capability is not known yet: %#v", sessions[0])
+	}
+
+	elsewhere, err := http.Get(server.URL + "/v1/sessions?cwd=/tmp/two&image=claude&image=codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer elsewhere.Body.Close()
+	var none []engine.Session
+	if err := json.NewDecoder(elsewhere.Body).Decode(&none); err != nil {
+		t.Fatal(err)
+	}
+	if len(none) != 0 {
+		t.Fatalf("the cwd filter did not reach the scanner: %#v", none)
+	}
+
+	// opencode answers over ACP, which ACP scopes to a working directory. Asked
+	// for by name without one, the caller gets the reason rather than a list
+	// that would read as "no previous conversations".
+	unscoped, err := http.Get(server.URL + "/v1/sessions?image=opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unscoped.Body.Close()
+	if unscoped.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected a client error, got %s", unscoped.Status)
 	}
 }

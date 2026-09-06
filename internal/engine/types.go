@@ -29,8 +29,12 @@ type Instance struct {
 	QueueDepth         int             `json:"queueDepth"`
 	PendingRequests    int             `json:"pendingRequests"`
 	PromptCapabilities map[string]bool `json:"promptCapabilities,omitempty"`
-	Modes              json.RawMessage `json:"modes,omitempty"`
-	ConfigOptions      json.RawMessage `json:"configOptions,omitempty"`
+	// LoadSession is whether the image will reopen one of its own sessions.
+	// An instance that cannot be reconnected is still perfectly usable; it
+	// simply ends for good when it stops.
+	LoadSession   bool            `json:"loadSession"`
+	Modes         json.RawMessage `json:"modes,omitempty"`
+	ConfigOptions json.RawMessage `json:"configOptions,omitempty"`
 	// AutoApprove answers permission requests without a client in the loop.
 	// Deliberately absent from persistedInstance: it resets on daemon restart.
 	AutoApprove bool `json:"autoApprove"`

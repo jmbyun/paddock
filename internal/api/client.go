@@ -79,6 +79,33 @@ func (c *Client) List(ctx context.Context) ([]*engine.Instance, error) {
 	return instances, json.NewDecoder(response.Body).Decode(&instances)
 }
 
+func (c *Client) Sessions(ctx context.Context, query engine.SessionQuery) ([]engine.Session, error) {
+	values := url.Values{}
+	for _, image := range query.Images {
+		values.Add("image", image)
+	}
+	if query.CWD != "" {
+		values.Set("cwd", query.CWD)
+	}
+	if query.Limit > 0 {
+		values.Set("limit", strconv.Itoa(query.Limit))
+	}
+	path := "/sessions"
+	if encoded := values.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	response, err := c.request(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if err := checkResponse(response); err != nil {
+		return nil, err
+	}
+	var sessions []engine.Session
+	return sessions, json.NewDecoder(response.Body).Decode(&sessions)
+}
+
 func (c *Client) Exec(ctx context.Context, name string, frame any, output io.Writer) error {
 	response, err := c.request(ctx, http.MethodPost, "/instances/"+url.PathEscape(name)+"/exec", frame)
 	if err != nil {

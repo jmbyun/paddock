@@ -281,7 +281,7 @@ func fakeACP() {
 		}
 		switch request.Method {
 		case "initialize":
-			fakeResult(request.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}})
+			fakeResult(request.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": os.Getenv("PADDOCK_FAKE_NO_LOAD") != "1"}})
 		case "session/new":
 			fakeMCPServers(request.Params)
 			fakeResult(request.ID, map[string]any{"sessionId": "session-1"})
@@ -420,6 +420,62 @@ func TestManagerDeclaresMCPServersOnEverySession(t *testing.T) {
 		MCPServers: []json.RawMessage{json.RawMessage(`"quest"`)},
 	}); err == nil {
 		t.Fatal("a non-object MCP server entry must be rejected")
+	}
+}
+
+// An agent that will not reopen its own sessions has to say so before a client
+// has waited out a reconnect that was never going to work, and the answer has
+// to survive the process that produced it: the next attempt is refused without
+// spending an adapter on the same question.
+func TestManagerRefusesLoadWhenTheImageCannot(t *testing.T) {
+	if os.Getenv("PADDOCK_FAKE_ACP") == "1" {
+		fakeACP()
+		os.Exit(0)
+	}
+	t.Setenv("PADDOCK_FAKE_ACP", "1")
+	t.Setenv("PADDOCK_FAKE_NO_LOAD", "1")
+	claude, _ := historyStores(t)
+	writeHistory(t, filepath.Join(claude, "projects", "-tmp-one", "session-1.jsonl"), time.Now(),
+		`{"type":"user","cwd":"/tmp/one","message":{"role":"user","content":"a previous conversation"}}`,
+	)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, _ := json.Marshal([]string{executable, "-test.run=TestManagerRefusesLoadWhenTheImageCannot"})
+	t.Setenv("PADDOCK_IMAGE_CLAUDE_COMMAND", string(command))
+
+	manager, err := NewManager(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	instance, _, err := manager.Create(ctx, "run", CreateRequest{Name: "plain", Image: "claude", CWD: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.LoadSession {
+		t.Fatalf("the image reported no loadSession capability: %#v", instance)
+	}
+	if supported, known := manager.LoadSupport("claude"); !known || supported {
+		t.Fatalf("the capability should be remembered as unsupported: %v %v", supported, known)
+	}
+
+	sessions, err := manager.Sessions(ctx, SessionQuery{CWD: "/tmp/one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 || sessions[0].LoadSession == nil || *sessions[0].LoadSession {
+		t.Fatalf("the listed session should be marked unloadable: %#v", sessions)
+	}
+
+	if _, _, err := manager.Create(ctx, "load", CreateRequest{
+		Name: "reconnected", Image: "claude", CWD: t.TempDir(), SessionID: "session-1",
+	}); err == nil {
+		t.Fatal("load must be refused when the image cannot reopen a session")
 	}
 }
 

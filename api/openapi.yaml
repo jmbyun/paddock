@@ -69,6 +69,59 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Instance"
+  /sessions:
+    get:
+      operationId: listSessions
+      description: >-
+        Report conversations that already exist in the agents' own history,
+        newest activity first, so a client can offer one to reopen with load or
+        resume. Read-only and provider-owned: the daemon never writes to these
+        stores and does not create a session by listing one.
+
+
+        Where the answer comes from depends on the image. claude and codex write
+        transcripts the daemon reads directly, bounded by an internal file and
+        byte budget that only ever costs the oldest sessions. opencode keeps its
+        history in a database, so it is asked over ACP session/list, which
+        starts an adapter process and takes seconds rather than milliseconds.
+
+
+        ACP scopes session/list to a working directory, so cwd is what makes a
+        listing complete: without it, opencode is left out. An image that cannot
+        answer is omitted rather than failing the listing, unless it is the only
+        image named.
+      parameters:
+        - name: image
+          in: query
+          description: >-
+            Restrict to these images; repeat for more than one. Absent means all
+            of them. Naming only the images a client will show avoids paying to
+            start an adapter for one it would discard.
+          schema:
+            $ref: "#/components/schemas/Image"
+        - name: cwd
+          in: query
+          description: >-
+            The working directory to list sessions for. Required for opencode,
+            which cannot enumerate without one.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+      responses:
+        "200":
+          description: Resumable sessions, newest activity first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Session"
   /instances/{name}/exec:
     post:
       operationId: execInstance
@@ -298,6 +351,38 @@ components:
           type: integer
         pendingRequests:
           type: integer
+        loadSession:
+          type: boolean
+          description: >-
+            Whether the image will reopen one of its own sessions. An instance
+            that reports false is still fully usable; it simply ends for good
+            when it stops, and load and resume are refused for that image.
+    Session:
+      type: object
+      required: [sessionId, image, cwd, updatedAt]
+      properties:
+        sessionId:
+          type: string
+          description: Provider-owned ACP session identifier, ready for load or resume.
+        image:
+          $ref: "#/components/schemas/Image"
+        cwd:
+          type: string
+          description: The working directory the session was held in.
+        title:
+          type: string
+          description: The agent's own title for the conversation, or its opening prompt.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        loadSession:
+          type: boolean
+          description: >-
+            What the image answered on its last initialize. Absent until an
+            instance of that image has run in this daemon generation.
     QueuedTurn:
       type: object
       required: [id, params, createdAt]

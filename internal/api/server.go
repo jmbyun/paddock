@@ -33,6 +33,7 @@ func handler(manager *engine.Manager) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/_ping", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("OK")) })
 	mux.HandleFunc("GET /v1/instances", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, manager.List()) })
+	mux.HandleFunc("GET /v1/sessions", sessionsHandler(manager))
 	mux.HandleFunc("POST /v1/instances", createHandler(manager, "run"))
 	mux.HandleFunc("POST /v1/instances/load", createHandler(manager, "load"))
 	mux.HandleFunc("POST /v1/instances/resume", createHandler(manager, "resume"))
@@ -46,6 +47,22 @@ func handler(manager *engine.Manager) http.Handler {
 	mux.HandleFunc("POST /v1/instances/{name}/auto-approve", autoApproveHandler(manager))
 	mux.HandleFunc("POST /v1/instances/{name}/stop", stopHandler(manager))
 	return mux
+}
+
+func sessionsHandler(manager *engine.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		limit, _ := strconv.Atoi(query.Get("limit"))
+		// image repeats rather than taking a list, so a client that offers only
+		// some of the images does not pay for starting an adapter for one it
+		// was never going to show.
+		sessions, err := manager.Sessions(r.Context(), engine.SessionQuery{Images: query["image"], CWD: query.Get("cwd"), Limit: limit})
+		if err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sessions)
+	}
 }
 
 func instanceConfigHandler(manager *engine.Manager) http.HandlerFunc {

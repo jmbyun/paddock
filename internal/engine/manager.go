@@ -23,9 +23,16 @@ type Manager struct {
 	sequences        map[string]uint64
 	pendingRequests  map[string]map[string]json.RawMessage
 	eventSubscribers map[string]map[chan JournalEvent]struct{}
-	statePath        string
-	ctx              context.Context
-	cancel           context.CancelFunc
+	// loadSupport remembers what each image answered on initialize. The
+	// capability costs an adapter process to learn, so a client deciding
+	// whether to offer a session cannot simply ask for it; keeping the last
+	// answer lets the session list carry it. It is deliberately not persisted:
+	// a new daemon generation has no business asserting what an adapter that
+	// may have been upgraded underneath it still supports.
+	loadSupport map[string]bool
+	statePath   string
+	ctx         context.Context
+	cancel      context.CancelFunc
 }
 
 type activeTurn struct {
@@ -38,7 +45,7 @@ const journalLimit = 2000
 
 func NewManager(statePath string) (*Manager, error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{instances: make(map[string]*Instance), turns: make(map[string]bool), activeTurns: make(map[string]*activeTurn), queues: make(map[string][]QueuedTurn), journal: make(map[string][]JournalEvent), sequences: make(map[string]uint64), pendingRequests: make(map[string]map[string]json.RawMessage), eventSubscribers: make(map[string]map[chan JournalEvent]struct{}), statePath: statePath, ctx: ctx, cancel: cancel}
+	m := &Manager{instances: make(map[string]*Instance), turns: make(map[string]bool), activeTurns: make(map[string]*activeTurn), queues: make(map[string][]QueuedTurn), journal: make(map[string][]JournalEvent), sequences: make(map[string]uint64), pendingRequests: make(map[string]map[string]json.RawMessage), eventSubscribers: make(map[string]map[chan JournalEvent]struct{}), loadSupport: make(map[string]bool), statePath: statePath, ctx: ctx, cancel: cancel}
 	if err := m.restorePrevious(); err != nil {
 		cancel()
 		return nil, err
@@ -56,6 +63,12 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 		return nil, nil, fmt.Errorf("instance %q already exists", req.Name)
 	}
 	m.mu.Unlock()
+	// An image already known to refuse a previous session is refused here,
+	// before the adapter process that would only report the same thing after
+	// its own startup.
+	if supported, known := m.LoadSupport(req.Image); mode != "run" && known && !supported {
+		return nil, nil, errLoadUnsupported(req.Image)
+	}
 
 	image, err := ResolveImage(req.Image)
 	if err != nil {
@@ -80,16 +93,15 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 	if err != nil {
 		return nil, nil, fmt.Errorf("initialize ACP image: %w", err)
 	}
-	promptCapabilities := map[string]bool{}
-	var initialized struct {
-		Result struct {
-			AgentCapabilities struct {
-				PromptCapabilities map[string]bool `json:"promptCapabilities"`
-			} `json:"agentCapabilities"`
-		} `json:"result"`
-	}
-	if json.Unmarshal(initializeResponse, &initialized) == nil {
-		promptCapabilities = initialized.Result.AgentCapabilities.PromptCapabilities
+	capabilities := parseInitialize(initializeResponse)
+	promptCapabilities, loadSession := capabilities.PromptCapabilities, capabilities.LoadSession
+	m.recordLoadSupport(req.Image, loadSession)
+	// session/load and session/resume are the agent's to offer. Refusing them
+	// here turns what would otherwise surface as an opaque ACP error, several
+	// seconds into a reconnect the caller thought was working, into an answer
+	// about the image.
+	if mode != "run" && !loadSession {
+		return nil, nil, errLoadUnsupported(req.Image)
 	}
 
 	events, unsubscribe := process.Subscribe()
@@ -125,7 +137,7 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 		} `json:"result"`
 	}
 	_ = json.Unmarshal(response, &sessionEnvelope)
-	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: process.PID(), Turn: TurnIdle, PromptCapabilities: promptCapabilities, Modes: sessionEnvelope.Result.Modes, ConfigOptions: sessionEnvelope.Result.ConfigOptions, environment: req.Environment, mcpServers: req.MCPServers, process: process}
+	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: process.PID(), Turn: TurnIdle, PromptCapabilities: promptCapabilities, LoadSession: loadSession, Modes: sessionEnvelope.Result.Modes, ConfigOptions: sessionEnvelope.Result.ConfigOptions, environment: req.Environment, mcpServers: req.MCPServers, process: process}
 	m.mu.Lock()
 	m.instances[req.Name] = instance
 	err = m.saveLocked()
@@ -211,6 +223,53 @@ func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.R
 		close(done)
 	}()
 	return events, done, nil
+}
+
+// agentCapabilities is the part of an initialize response paddock acts on.
+type agentCapabilities struct {
+	PromptCapabilities map[string]bool
+	LoadSession        bool
+}
+
+func parseInitialize(response json.RawMessage) agentCapabilities {
+	var envelope struct {
+		Result struct {
+			AgentCapabilities struct {
+				PromptCapabilities map[string]bool `json:"promptCapabilities"`
+				LoadSession        bool            `json:"loadSession"`
+			} `json:"agentCapabilities"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(response, &envelope) != nil {
+		return agentCapabilities{PromptCapabilities: map[string]bool{}}
+	}
+	capabilities := agentCapabilities{
+		PromptCapabilities: envelope.Result.AgentCapabilities.PromptCapabilities,
+		LoadSession:        envelope.Result.AgentCapabilities.LoadSession,
+	}
+	if capabilities.PromptCapabilities == nil {
+		capabilities.PromptCapabilities = map[string]bool{}
+	}
+	return capabilities
+}
+
+// LoadSupport reports what an image answered on its last initialize, and
+// whether it has answered at all in this daemon generation.
+func (m *Manager) LoadSupport(image string) (bool, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	supported, known := m.loadSupport[image]
+	return supported, known
+}
+
+func (m *Manager) recordLoadSupport(image string, supported bool) {
+	m.mu.Lock()
+	m.loadSupport[image] = supported
+	m.mu.Unlock()
+}
+
+func errLoadUnsupported(image string) error {
+	return fmt.Errorf("image %q cannot reopen a previous session", image)
 }
 
 func (m *Manager) clearTurn(name string) {
