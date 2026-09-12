@@ -118,6 +118,7 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 
 	events, unsubscribe := process.Subscribe()
 	defer unsubscribe()
+	collected := collectEvents(events)
 	method := "session/new"
 	params := map[string]any{"cwd": req.CWD, "mcpServers": mcpServersParam(req.MCPServers)}
 	if mode != "run" {
@@ -126,6 +127,7 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 	}
 	response, err := process.Call(initCtx, method, params)
 	if err != nil {
+		collected()
 		return nil, nil, err
 	}
 	sessionID := req.SessionID
@@ -141,7 +143,7 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 		}
 		sessionID = envelope.Result.SessionID
 	}
-	replay := drain(events)
+	replay := collected()
 	var sessionEnvelope struct {
 		Result struct {
 			Modes         json.RawMessage `json:"modes"`
@@ -315,12 +317,14 @@ func (m *Manager) Logs(ctx context.Context, name string) ([]json.RawMessage, *AC
 		return nil, nil, err
 	}
 	events, unsubscribe := p.Subscribe()
+	collected := collectEvents(events)
 	if _, err := p.Call(initCtx, "session/load", map[string]any{"sessionId": instance.SessionID, "cwd": instance.CWD, "mcpServers": mcpServersParam(instance.mcpServers)}); err != nil {
+		collected()
 		unsubscribe()
 		_ = p.Stop(context.Background())
 		return nil, nil, err
 	}
-	replay := drain(events)
+	replay := collected()
 	unsubscribe()
 	return replay, p, nil
 }
@@ -418,15 +422,49 @@ func initializeParams() map[string]any {
 	}
 }
 
-func drain(ch <-chan json.RawMessage) []json.RawMessage {
-	var result []json.RawMessage
-	for {
-		select {
-		case raw := <-ch:
-			result = append(result, raw)
-		default:
-			return result
+// collectEvents reads a subscription for as long as it is left running, and
+// hands back everything it saw when it is stopped.
+//
+// It replaces a drain taken after the call that produces the events. A
+// subscription channel is buffered and its producer drops on a full one, so
+// nothing reading it until the call returns loses every event past the buffer's
+// size — which is every replay of a conversation longer than a few hundred
+// events. Reading as it arrives has no such ceiling.
+func collectEvents(ch <-chan json.RawMessage) func() []json.RawMessage {
+	stop := make(chan struct{})
+	collected := make(chan []json.RawMessage, 1)
+	go func() {
+		var held []json.RawMessage
+		for {
+			select {
+			case raw, ok := <-ch:
+				if !ok {
+					collected <- held
+					return
+				}
+				held = append(held, raw)
+			case <-stop:
+				// What is still buffered was produced before the stop and
+				// belongs to this replay as much as the rest of it.
+				for {
+					select {
+					case raw, ok := <-ch:
+						if !ok {
+							collected <- held
+							return
+						}
+						held = append(held, raw)
+					default:
+						collected <- held
+						return
+					}
+				}
+			}
 		}
+	}()
+	return func() []json.RawMessage {
+		close(stop)
+		return <-collected
 	}
 }
 
