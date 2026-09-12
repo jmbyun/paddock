@@ -41,7 +41,19 @@ type activeTurn struct {
 	started    chan struct{}
 }
 
-const journalLimit = 2000
+// journalLimit is how far back a client can page through a conversation. An
+// event is a few hundred bytes on average, so this is a handful of megabytes
+// per instance and buys back the part of a long conversation that a client
+// scrolling upwards was previously told simply did not exist.
+const journalLimit = 20000
+
+// journalSlack is how far past the limit the journal may run before it is cut
+// back. Trimming copies what it keeps, and doing that the moment the limit is
+// reached does it again for every event after — the whole journal, under the
+// manager lock, on every message the agent sends. Overshooting spends one copy
+// per slack events instead of one per event, which is what makes a limit of
+// this size affordable at all.
+const journalSlack = 2048
 
 func NewManager(statePath string) (*Manager, error) {
 	ctx, cancel := context.WithCancel(context.Background())

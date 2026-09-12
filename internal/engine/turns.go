@@ -38,7 +38,7 @@ func (m *Manager) recordEvent(name string, payload json.RawMessage) {
 	m.sequences[name]++
 	event := JournalEvent{Sequence: m.sequences[name], Instance: name, Payload: copyPayload}
 	m.journal[name] = append(m.journal[name], event)
-	if len(m.journal[name]) > journalLimit {
+	if len(m.journal[name]) > journalLimit+journalSlack {
 		m.journal[name] = append([]JournalEvent(nil), m.journal[name][len(m.journal[name])-journalLimit:]...)
 	}
 	var envelope struct {
