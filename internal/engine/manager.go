@@ -130,6 +130,15 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 		collected()
 		return nil, nil, err
 	}
+	// A refusal comes back as an answer, not as a transport error: Call only
+	// fails when the frame never got there. Read plainly, a session/load an
+	// agent declined counted as success, and the instance was registered and
+	// listed as running with no conversation behind it and no way for anyone to
+	// find out why — which is worse than not having it.
+	if failure := sessionError(response); failure != nil {
+		collected()
+		return nil, nil, fmt.Errorf("%s: %w", method, failure)
+	}
 	sessionID := req.SessionID
 	if mode == "run" {
 		var envelope struct {
@@ -237,6 +246,31 @@ func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.R
 		close(done)
 	}()
 	return events, done, nil
+}
+
+// sessionError reports what an agent said when it refused to open a session.
+// The message is usually the generic one its SDK produces, so the detail beside
+// it is the part worth carrying: "no rollout found for thread id …" is an
+// answer, where "Internal error" alone is not.
+func sessionError(response json.RawMessage) error {
+	var envelope struct {
+		Error *struct {
+			Message string `json:"message"`
+			Data    struct {
+				Details string `json:"details"`
+			} `json:"data"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(response, &envelope) != nil || envelope.Error == nil {
+		return nil
+	}
+	if envelope.Error.Data.Details != "" {
+		return errors.New(envelope.Error.Data.Details)
+	}
+	if envelope.Error.Message != "" {
+		return errors.New(envelope.Error.Message)
+	}
+	return errors.New("the agent refused the session")
 }
 
 // agentCapabilities is the part of an initialize response paddock acts on.
