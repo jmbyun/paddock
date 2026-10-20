@@ -276,7 +276,12 @@ paths:
   /instances/{name}/events:
     get:
       operationId: instanceEvents
-      description: Replay sequenced daemon events and optionally follow live events.
+      description: >-
+        Replay sequenced daemon events and optionally follow live events. A
+        turn's end is a paddock/turn event with state completed (carrying the
+        agent's stopReason) or failed (carrying a message); everything the agent
+        wrote during the turn is journaled before it. A following stream ends
+        when the instance stops.
       parameters:
         - $ref: "#/components/parameters/InstanceName"
         - name: since
@@ -357,6 +362,9 @@ components:
             Whether the image will reopen one of its own sessions. An instance
             that reports false is still fully usable; it simply ends for good
             when it stops, and load and resume are refused for that image.
+        autoRemove:
+          type: boolean
+          description: Whether the daemon stops the instance on its own. See RunRequest.
     Session:
       type: object
       required: [sessionId, image, cwd, updatedAt]
@@ -476,6 +484,16 @@ components:
             shape. They belong to the instance: the daemon declares them on
             session/new, session/load, and session/resume, and again whenever it
             reconnects the session itself.
+        autoRemove:
+          type: boolean
+          default: false
+          description: >-
+            An instance for one question. The daemon stops it once its last
+            queued turn ends, and also when no turn was ever queued within two
+            minutes or a turn has produced no event for thirty minutes, so it
+            does not outlive a client that died before cleaning up. It announces
+            the stop with a paddock/auto-remove event, and every events stream
+            following the instance ends.
     ReconnectRequest:
       allOf:
         - $ref: "#/components/schemas/RunRequest"

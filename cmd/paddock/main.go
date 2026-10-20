@@ -21,6 +21,11 @@ var version = "0.1.0-dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
+		var status *exitStatus
+		if errors.As(err, &status) {
+			fmt.Fprintln(os.Stderr, "paddock:", status.message)
+			os.Exit(status.code)
+		}
 		fmt.Fprintln(os.Stderr, "paddock:", err)
 		os.Exit(1)
 	}
@@ -41,6 +46,8 @@ func run(args []string) error {
 		return daemonCommand(args[1:])
 	case "run":
 		return createCommand("run", args[1:])
+	case "ask":
+		return askCommand(args[1:])
 	case "load", "resume":
 		return createCommand(args[0], args[1:])
 	case "ps":
@@ -283,7 +290,7 @@ func printJSON(value any) error {
 
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "usage: paddock COMMAND [OPTIONS]")
-	fmt.Fprintln(w, "commands: daemon, run, ps, sessions, exec, logs, stop, resume, load, version")
+	fmt.Fprintln(w, "commands: daemon, ask, run, ps, sessions, exec, logs, stop, resume, load, version")
 	fmt.Fprintln(w, "endpoint: --host, then PADDOCK_HOST, then the platform default")
 	fmt.Fprintln(w, strings.TrimSpace(""))
 }

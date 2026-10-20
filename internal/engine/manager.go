@@ -23,6 +23,8 @@ type Manager struct {
 	sequences        map[string]uint64
 	pendingRequests  map[string]map[string]json.RawMessage
 	eventSubscribers map[string]map[chan JournalEvent]struct{}
+	// fences reach each instance's observer; see Manager.fence.
+	fences map[string]chan chan struct{}
 	// loadSupport remembers what each image answered on initialize. The
 	// capability costs an adapter process to learn, so a client deciding
 	// whether to offer a session cannot simply ask for it; keeping the last
@@ -57,11 +59,12 @@ const journalSlack = 2048
 
 func NewManager(statePath string) (*Manager, error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{instances: make(map[string]*Instance), turns: make(map[string]bool), activeTurns: make(map[string]*activeTurn), queues: make(map[string][]QueuedTurn), journal: make(map[string][]JournalEvent), sequences: make(map[string]uint64), pendingRequests: make(map[string]map[string]json.RawMessage), eventSubscribers: make(map[string]map[chan JournalEvent]struct{}), loadSupport: make(map[string]bool), statePath: statePath, ctx: ctx, cancel: cancel}
+	m := &Manager{instances: make(map[string]*Instance), turns: make(map[string]bool), activeTurns: make(map[string]*activeTurn), queues: make(map[string][]QueuedTurn), journal: make(map[string][]JournalEvent), sequences: make(map[string]uint64), pendingRequests: make(map[string]map[string]json.RawMessage), eventSubscribers: make(map[string]map[chan JournalEvent]struct{}), fences: make(map[string]chan chan struct{}), loadSupport: make(map[string]bool), statePath: statePath, ctx: ctx, cancel: cancel}
 	if err := m.restorePrevious(); err != nil {
 		cancel()
 		return nil, err
 	}
+	go m.reapAutoRemoved()
 	return m, nil
 }
 
@@ -160,7 +163,7 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 		} `json:"result"`
 	}
 	_ = json.Unmarshal(response, &sessionEnvelope)
-	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: process.PID(), Turn: TurnIdle, PromptCapabilities: promptCapabilities, LoadSession: loadSession, Modes: sessionEnvelope.Result.Modes, ConfigOptions: sessionEnvelope.Result.ConfigOptions, environment: req.Environment, mcpServers: req.MCPServers, process: process}
+	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: process.PID(), Turn: TurnIdle, PromptCapabilities: promptCapabilities, LoadSession: loadSession, Modes: sessionEnvelope.Result.Modes, ConfigOptions: sessionEnvelope.Result.ConfigOptions, AutoRemove: req.AutoRemove, environment: req.Environment, mcpServers: req.MCPServers, process: process, lastActivity: time.Now()}
 	m.mu.Lock()
 	m.instances[req.Name] = instance
 	err = m.saveLocked()
@@ -387,6 +390,14 @@ func (m *Manager) Stop(ctx context.Context, name string) error {
 		return err
 	}
 	m.mu.Lock()
+	// End every event stream that was following this instance. Left open, a
+	// client waiting for the next event would wait on keepalives forever for an
+	// instance that no longer exists.
+	for subscriber := range m.eventSubscribers[name] {
+		close(subscriber)
+	}
+	delete(m.eventSubscribers, name)
+	delete(m.fences, name)
 	delete(m.instances, name)
 	delete(m.turns, name)
 	delete(m.activeTurns, name)
@@ -521,12 +532,13 @@ type persistedInstance struct {
 	Queue       []QueuedTurn      `json:"queue,omitempty"`
 	Environment map[string]string `json:"environment,omitempty"`
 	MCPServers  []json.RawMessage `json:"mcpServers,omitempty"`
+	AutoRemove  bool              `json:"autoRemove,omitempty"`
 }
 
 func (m *Manager) saveLocked() error {
 	state := persistedState{}
 	for _, instance := range m.instances {
-		state.Instances = append(state.Instances, persistedInstance{Name: instance.Name, Image: instance.Image, SessionID: instance.SessionID, CWD: instance.CWD, PID: instance.PID, Queue: append([]QueuedTurn(nil), m.queues[instance.Name]...), Environment: instance.environment, MCPServers: instance.mcpServers})
+		state.Instances = append(state.Instances, persistedInstance{Name: instance.Name, Image: instance.Image, SessionID: instance.SessionID, CWD: instance.CWD, PID: instance.PID, Queue: append([]QueuedTurn(nil), m.queues[instance.Name]...), Environment: instance.environment, MCPServers: instance.mcpServers, AutoRemove: instance.AutoRemove})
 	}
 	if err := os.MkdirAll(filepath.Dir(m.statePath), 0o700); err != nil {
 		return err
@@ -559,7 +571,7 @@ func (m *Manager) restorePrevious() error {
 	}
 	for _, previous := range state.Instances {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		_, _, createErr := m.Create(ctx, "load", CreateRequest{Name: previous.Name, Image: previous.Image, SessionID: previous.SessionID, CWD: previous.CWD, Environment: previous.Environment, MCPServers: previous.MCPServers})
+		_, _, createErr := m.Create(ctx, "load", CreateRequest{Name: previous.Name, Image: previous.Image, SessionID: previous.SessionID, CWD: previous.CWD, Environment: previous.Environment, MCPServers: previous.MCPServers, AutoRemove: previous.AutoRemove})
 		cancel()
 		if createErr != nil {
 			continue

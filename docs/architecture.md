@@ -73,6 +73,14 @@ and authentication is a later API concern.
   `session/load`, and `session/resume`, so every reconnect — including the
   temporary process behind `logs` — offers the agent the same tools.
 - An exec stream ends at the JSON-RPC response matching its generated request ID.
+- A turn is journaled as ended only after everything the agent wrote before its
+  answer: the answer reaches the daemon directly while updates travel through
+  the instance's observer, so the turn waits on a fence for the observer to
+  catch up.
+- An `autoRemove` instance is stopped by the daemon when its last queued turn
+  ends, when no turn was ever queued within two minutes, or when an
+  outstanding turn has been silent for thirty minutes. Stopping an instance
+  ends every events stream following it.
 - Client disconnection does not transfer process ownership away from the daemon.
 - Daemon startup reaps process trees recorded by a previous daemon generation.
 - Stop requests graceful shutdown, then terminates, then force-kills and verifies

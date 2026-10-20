@@ -38,7 +38,16 @@ type Instance struct {
 	// AutoApprove answers permission requests without a client in the loop.
 	// Deliberately absent from persistedInstance: it resets on daemon restart.
 	AutoApprove bool `json:"autoApprove"`
+	// AutoRemove marks an instance created for one question: the daemon stops
+	// it once its turns have run out, and reaps it if nobody ever asks or the
+	// client that was going to answer it went away mid-turn.
+	AutoRemove  bool `json:"autoRemove"`
 	environment map[string]string
+	// turnsStarted and lastActivity are what the reaper judges an AutoRemove
+	// instance by. Neither is worth persisting: a restored instance starts its
+	// grace period again.
+	turnsStarted int
+	lastActivity time.Time
 	// mcpServers belongs to the instance, not to one session opening: `logs`
 	// and post-restart reconnects have to hand the agent the same servers, or
 	// a replayed conversation loses the tools it was held with.
@@ -93,6 +102,9 @@ type CreateRequest struct {
 	// MCPServers are ACP MCP server definitions, kept in their provider-defined
 	// shape and passed through to session/new, session/load, and session/resume.
 	MCPServers []json.RawMessage `json:"mcpServers,omitempty"`
+	// AutoRemove stops the instance after its last queued turn finishes. See
+	// Instance.AutoRemove.
+	AutoRemove bool `json:"autoRemove,omitempty"`
 }
 
 type StreamEvent struct {

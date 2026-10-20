@@ -18,6 +18,7 @@ instances safely.
 ## CLI
 
 ```console
+paddock ask "summarise this repository"
 paddock run --name my-agent --cwd /workspace claude
 paddock run --name with-tools --cwd /workspace --mcp @mcp.json claude
 paddock ps
@@ -28,6 +29,10 @@ paddock stop my-agent
 paddock resume --name resumed --cwd /workspace --session SESSION_ID claude
 paddock load --name loaded --cwd /workspace --session SESSION_ID claude
 ```
+
+`ask` is the one-shot form, what `codex exec` is to an interactive codex: it
+starts an instance, asks one question, prints the answer, and is done. See
+[Asking one question](#asking-one-question).
 
 `run`, `resume`, and `load` always create detached daemon-owned instances.
 `resume` reconnects without replaying history; `load` reconnects and streams
@@ -56,6 +61,62 @@ MCP servers passed with `--mcp` (`mcpServers` in the API) belong to the
 instance, not to one session opening: the daemon declares them again on every
 session it opens for that instance, including history replays and the
 reconnects it performs after its own restart.
+
+## Asking one question
+
+```console
+paddock ask "what does this function do?"
+paddock ask --image codex -m gpt-5.5 "question"
+git diff | paddock ask "review this change"
+paddock ask - < prompt.txt
+```
+
+The answer goes to stdout and nothing else does, so it can be piped on; what
+the agent is doing (tool calls, which image answered, the session to continue)
+goes to stderr when that is a terminal. Piped stdin is appended to a prompt
+given as an argument in a `<stdin>` block, or is the prompt itself with `-`.
+Flags may come before or after the prompt.
+
+**Which agent.** `--image` names one, and a named image is never swapped for
+another. Without it, `PADDOCK_IMAGE` (one image, or a comma-separated order),
+then `claude`, `codex`, `opencode` in that order. An image that cannot start, or
+whose turn fails before it has written anything or called a tool — not
+installed, logged out, out of quota — hands the question to the next one. Once
+an agent has started answering it is never retried elsewhere: a second agent
+would answer on top of half an answer, or repeat what the first one did. The
+order is fixed rather than chosen by what the question is about, so the same
+command reaches the same agent from one day to the next.
+
+**Model, mode, effort.** `-m/--model`, `--mode`, and `--effort` are applied
+through the session configuration the agent advertises, matched by value or by
+display name. An image that does not offer the value says so on stderr and
+answers with its default: with automatic choice, a model name only one of the
+images knows is not an error.
+
+**Permissions.** Nobody may be there to answer a permission request, so
+`--approve` decides: `deny` (the default without a terminal) declines every
+request, `ask` (the default on a terminal) asks on `/dev/tty`, and `auto` lets
+the daemon approve what it can identify and declines the rest. A declined
+request is reported on stderr and in the exit status.
+
+**Cleanup.** The instance is created with `autoRemove`, so the daemon stops it
+when the turn ends even if `ask` was killed, lost its terminal, or dropped its
+SSH session. `--keep` leaves it running instead. The conversation stays in the
+agent's own history: `paddock load --name NAME --session ID IMAGE` continues it.
+
+Other flags: `--json` prints journal events as NDJSON instead of the answer,
+`-o FILE` also writes the final answer to a file, `--timeout 5m` cancels the
+turn, `--cwd` and `--mcp` are as for `run`.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | answered |
+| 1 | no image could answer, or the daemon failed |
+| 3 | the agent refused |
+| 4 | the agent stopped at a limit (`max_tokens`, `max_turn_requests`) |
+| 5 | answered, but a permission request was declined, so the answer may be incomplete |
+| 124 | `--timeout` passed; the turn was cancelled |
+| 130 | interrupted; the turn was cancelled |
 
 ## Monorepo
 

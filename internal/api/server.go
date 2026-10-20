@@ -164,6 +164,13 @@ func instanceEventsHandler(manager *engine.Manager) http.HandlerFunc {
 		replay = pageEvents(replay, engine.ParseSequence(r.URL.Query().Get("before")), limit)
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		flusher, _ := w.(http.Flusher)
+		// Send the headers now. With nothing to replay the first write would
+		// otherwise be the first keepalive, and a client opening the stream
+		// before it acts — so as to miss nothing — would sit out five seconds.
+		w.WriteHeader(http.StatusOK)
+		if flusher != nil {
+			flusher.Flush()
+		}
 		encoder := json.NewEncoder(w)
 		for _, event := range replay {
 			_ = encoder.Encode(event)

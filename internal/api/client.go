@@ -146,6 +146,81 @@ func (c *Client) Stop(ctx context.Context, name string) error {
 	return checkResponse(response)
 }
 
+// Enqueue puts a prompt in an instance's turn queue. The daemon owns the turn
+// from here: it runs whether or not this client is still connected.
+func (c *Client) Enqueue(ctx context.Context, name string, params any) (*engine.InstanceSnapshot, error) {
+	return c.snapshot(ctx, http.MethodPost, "/instances/"+url.PathEscape(name)+"/turns", map[string]any{"params": params})
+}
+
+func (c *Client) CancelTurn(ctx context.Context, name string, clearQueue bool) error {
+	response, err := c.request(ctx, http.MethodPost, "/instances/"+url.PathEscape(name)+"/turns/cancel", map[string]any{"clearQueue": clearQueue})
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	return checkResponse(response)
+}
+
+func (c *Client) State(ctx context.Context, name string) (*engine.InstanceSnapshot, error) {
+	return c.snapshot(ctx, http.MethodGet, "/instances/"+url.PathEscape(name)+"/state", nil)
+}
+
+func (c *Client) SetConfigOption(ctx context.Context, name, configID string, value any) (*engine.InstanceSnapshot, error) {
+	return c.snapshot(ctx, http.MethodPost, "/instances/"+url.PathEscape(name)+"/config", map[string]any{"configId": configID, "value": value})
+}
+
+func (c *Client) SetAutoApprove(ctx context.Context, name string, enabled bool) (*engine.InstanceSnapshot, error) {
+	return c.snapshot(ctx, http.MethodPost, "/instances/"+url.PathEscape(name)+"/auto-approve", map[string]any{"enabled": enabled})
+}
+
+// Respond answers a request the agent made, such as a permission prompt.
+func (c *Client) Respond(ctx context.Context, name string, frame any) error {
+	return c.Exec(ctx, name, frame, io.Discard)
+}
+
+// EventStream is a journal read from `since`, live after the replay when
+// following. Close it to stop.
+type EventStream struct {
+	body    io.ReadCloser
+	decoder *json.Decoder
+}
+
+func (s *EventStream) Next() (engine.JournalEvent, error) {
+	var event engine.JournalEvent
+	err := s.decoder.Decode(&event)
+	return event, err
+}
+
+func (s *EventStream) Close() error { return s.body.Close() }
+
+func (c *Client) Events(ctx context.Context, name string, since uint64, follow bool) (*EventStream, error) {
+	query := url.Values{}
+	query.Set("since", strconv.FormatUint(since, 10))
+	query.Set("follow", strconv.FormatBool(follow))
+	response, err := c.request(ctx, http.MethodGet, "/instances/"+url.PathEscape(name)+"/events?"+query.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkResponse(response); err != nil {
+		response.Body.Close()
+		return nil, err
+	}
+	return &EventStream{body: response.Body, decoder: json.NewDecoder(response.Body)}, nil
+}
+
+func (c *Client) snapshot(ctx context.Context, method, path string, body any) (*engine.InstanceSnapshot, error) {
+	response, err := c.request(ctx, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if err := checkResponse(response); err != nil {
+		return nil, err
+	}
+	var snapshot engine.InstanceSnapshot
+	return &snapshot, json.NewDecoder(response.Body).Decode(&snapshot)
+}
+
 func (c *Client) request(ctx context.Context, method, path string, value any) (*http.Response, error) {
 	var body io.Reader
 	if value != nil {

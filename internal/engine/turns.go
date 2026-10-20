@@ -12,6 +12,10 @@ import (
 
 func (m *Manager) observe(name string, process *ACPProcess) {
 	events, unsubscribe := process.Subscribe()
+	fences := make(chan chan struct{})
+	m.mu.Lock()
+	m.fences[name] = fences
+	m.mu.Unlock()
 	go func() {
 		defer unsubscribe()
 		for {
@@ -21,11 +25,52 @@ func (m *Manager) observe(name string, process *ACPProcess) {
 					return
 				}
 				m.recordEvent(name, payload)
+			case fence := <-fences:
+				// Everything the agent sent before the fence is already in
+				// the buffer: the reader delivers in order and never waits.
+				// Journal exactly that much, then let the caller go on.
+				for pending := len(events); pending > 0; pending-- {
+					payload, ok := <-events
+					if !ok {
+						break
+					}
+					m.recordEvent(name, payload)
+				}
+				close(fence)
 			case <-m.ctx.Done():
 				return
 			}
 		}
 	}()
+}
+
+// fence waits until the journal holds everything the agent wrote before now.
+//
+// The answer to a request reaches its caller directly, while the updates the
+// agent wrote ahead of it travel through the observer. Without a fence a turn
+// is journaled "completed" ahead of its own last words, and a client that
+// stops reading at the end of a turn — or an AutoRemove instance stopped at
+// that moment — loses the end of the answer.
+func (m *Manager) fence(name string) {
+	m.mu.RLock()
+	fences := m.fences[name]
+	m.mu.RUnlock()
+	if fences == nil {
+		return
+	}
+	done := make(chan struct{})
+	select {
+	case fences <- done:
+	case <-time.After(5 * time.Second):
+		return
+	case <-m.ctx.Done():
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	case <-m.ctx.Done():
+	}
 }
 
 func (m *Manager) recordEvent(name string, payload json.RawMessage) {
@@ -55,6 +100,7 @@ func (m *Manager) recordEvent(name string, payload json.RawMessage) {
 	}
 	if instance := m.instances[name]; instance != nil {
 		instance.PendingRequests = len(m.pendingRequests[name])
+		instance.lastActivity = time.Now()
 		m.applyConfigUpdateLocked(instance, copyPayload)
 	}
 	subscribers := make([]chan JournalEvent, 0, len(m.eventSubscribers[name]))
@@ -254,6 +300,7 @@ func (m *Manager) startNext(name string) {
 	started := make(chan struct{})
 	m.activeTurns[name] = &activeTurn{id: turn.ID, started: started}
 	instance.Turn = TurnRunning
+	instance.turnsStarted++
 	instance.QueueDepth = len(m.queues[name])
 	_ = m.saveLocked()
 	process := instance.process
@@ -265,11 +312,21 @@ func (m *Manager) startNext(name string) {
 		var params map[string]any
 		_ = json.Unmarshal(turn.Params, &params)
 		params["sessionId"] = sessionID
-		_, err := process.CallStarted(m.ctx, "session/prompt", params, started)
+		response, err := process.CallStarted(m.ctx, "session/prompt", params, started)
+		m.fence(name)
 		state := "completed"
 		message := ""
+		stopReason := ""
 		if err != nil {
 			state, message = "failed", err.Error()
+		} else if failure := sessionError(response); failure != nil {
+			// The agent answered the prompt with an error rather than a stop
+			// reason: an expired login, a quota, a model it will not serve.
+			// That is a turn that did not happen, and a client deciding
+			// whether to try another image needs to be able to tell.
+			state, message = "failed", failure.Error()
+		} else {
+			stopReason = promptStopReason(response)
 		}
 		m.mu.Lock()
 		if current := m.activeTurns[name]; current != nil && current.id == turn.ID {
@@ -280,9 +337,29 @@ func (m *Manager) startNext(name string) {
 		}
 		_ = m.saveLocked()
 		m.mu.Unlock()
-		m.syntheticEvent(name, "paddock/turn", map[string]any{"state": state, "turnId": turn.ID, "message": message})
+		ended := map[string]any{"state": state, "turnId": turn.ID, "message": message}
+		if stopReason != "" {
+			ended["stopReason"] = stopReason
+		}
+		m.syntheticEvent(name, "paddock/turn", ended)
 		m.startNext(name)
+		m.removeIfFinished(name)
 	}()
+}
+
+// promptStopReason reads why a session/prompt ended: end_turn, cancelled,
+// refusal, max_tokens, max_turn_requests. Carried on the turn event so a client
+// that only follows the journal learns it without a second request.
+func promptStopReason(response json.RawMessage) string {
+	var envelope struct {
+		Result struct {
+			StopReason string `json:"stopReason"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(response, &envelope) != nil {
+		return ""
+	}
+	return envelope.Result.StopReason
 }
 
 func (m *Manager) CancelTurn(name string, clearQueue bool) error {
