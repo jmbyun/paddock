@@ -4,13 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -72,16 +72,18 @@ type scanBudget struct {
 func (b *scanBudget) spent() bool { return b.files <= 0 || b.bytes <= 0 }
 
 // sessionImages is every image whose past conversations can be offered back.
-var sessionImages = []string{"claude", "codex", "opencode"}
+var sessionImages = []string{"claude", "codex", "opencode", "antigravity"}
 
 // Sessions reports conversations that can be reopened, newest activity first.
 //
 // The images divide on where the answer comes from, and this is the seam. claude
 // and codex write transcripts paddock reads directly, which costs nothing and
-// works with no agent running. opencode keeps its history in a database that is
-// none of paddock's business, so it is asked over ACP instead, at the price of
-// an adapter process per call. Both sit behind this one call so that a client
-// never has to know which image is which.
+// works with no agent running. opencode and antigravity keep their history in
+// stores that are none of paddock's business, so they are asked over ACP
+// instead, at the price of an adapter process per call. All of them sit behind
+// this one call so that a client never has to know which image is which. The
+// images are asked at once, so a listing waits for the slowest adapter rather
+// than for every adapter in turn.
 //
 // An image that cannot answer is left out rather than failing the listing: one
 // uninstalled agent should not cost the others their sessions. A client that
@@ -100,16 +102,28 @@ func (m *Manager) Sessions(ctx context.Context, query SessionQuery) ([]Session, 
 	if len(images) == 0 {
 		images = sessionImages
 	}
+	type answer struct {
+		sessions []Session
+		err      error
+	}
+	answers := make([]answer, len(images))
+	var wg sync.WaitGroup
+	for index, image := range images {
+		wg.Go(func() {
+			found, err := m.sessionsFor(ctx, image, query)
+			answers[index] = answer{found, err}
+		})
+	}
+	wg.Wait()
 	sessions := []Session{}
-	for _, image := range images {
-		found, err := m.sessionsFor(ctx, image, query)
-		if err != nil {
+	for _, answer := range answers {
+		if answer.err != nil {
 			if len(query.Images) == 1 {
-				return nil, err
+				return nil, answer.err
 			}
 			continue
 		}
-		sessions = append(sessions, found...)
+		sessions = append(sessions, answer.sessions...)
 	}
 	sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].UpdatedAt.After(sessions[j].UpdatedAt) })
 	if len(sessions) > query.Limit {
@@ -129,25 +143,25 @@ func (m *Manager) sessionsFor(ctx context.Context, image string, query SessionQu
 		return scanClaudeSessions(query), nil
 	case "codex":
 		return scanCodexSessions(query), nil
-	case "opencode":
-		return m.askOpencodeSessions(ctx, query)
+	case "opencode", "antigravity":
+		return m.askSessions(ctx, image, query)
 	}
 	return nil, fmt.Errorf("image %q has no session history paddock can read", image)
 }
 
-// askOpencodeSessions gets the list from the agent instead of from disk.
-// opencode's history lives in a database, and reading another program's
-// database is a promise about its schema that paddock should not make; ACP
-// already has the question.
+// askSessions gets the list from the agent instead of from disk. opencode's
+// history lives in a database and antigravity's in its own trajectory files,
+// and reading another program's store is a promise about its format that
+// paddock should not make; ACP already has the question.
 //
 // session/list is scoped to a working directory — in every agent that offers
 // it — so this needs one and says so, rather than returning an empty list that
 // a client would read as "no previous conversations".
-func (m *Manager) askOpencodeSessions(ctx context.Context, query SessionQuery) ([]Session, error) {
+func (m *Manager) askSessions(ctx context.Context, name string, query SessionQuery) ([]Session, error) {
 	if query.CWD == "" {
-		return nil, errors.New("listing opencode sessions needs a cwd")
+		return nil, fmt.Errorf("listing %s sessions needs a cwd", name)
 	}
-	image, err := ResolveImage("opencode")
+	image, err := ResolveImage(name)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +184,7 @@ func (m *Manager) askOpencodeSessions(ctx context.Context, query SessionQuery) (
 		return nil, err
 	}
 	capabilities := parseInitialize(initialized)
-	m.recordLoadSupport("opencode", capabilities.LoadSession)
+	m.recordLoadSupport(name, capabilities.LoadSession)
 	response, err := process.Call(askCtx, "session/list", map[string]any{"cwd": query.CWD})
 	if err != nil {
 		return nil, err
@@ -191,7 +205,7 @@ func (m *Manager) askOpencodeSessions(ctx context.Context, query SessionQuery) (
 		return nil, err
 	}
 	if len(envelope.Error) != 0 {
-		return nil, fmt.Errorf("opencode refused session/list: %s", envelope.Error)
+		return nil, fmt.Errorf("%s refused session/list: %s", name, envelope.Error)
 	}
 	sessions := make([]Session, 0, len(envelope.Result.Sessions))
 	for _, listed := range envelope.Result.Sessions {
@@ -204,7 +218,7 @@ func (m *Manager) askOpencodeSessions(ctx context.Context, query SessionQuery) (
 		}
 		sessions = append(sessions, Session{
 			SessionID: listed.SessionID,
-			Image:     "opencode",
+			Image:     name,
 			CWD:       cwd,
 			Title:     cleanSessionTitle(listed.Title),
 			CreatedAt: listed.CreatedAt.UTC(),

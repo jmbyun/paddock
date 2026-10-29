@@ -22,6 +22,11 @@ func ResolveImage(name string) (Image, error) {
 		command = []string{"npx", "-y", "--package", "@agentclientprotocol/codex-acp", "codex-acp"}
 	case "opencode":
 		command = []string{"opencode", "acp"}
+	case "antigravity":
+		// Google's own ACP server, a binary from the ACP registry rather than an
+		// npm package, so it is found on PATH like opencode. The agy CLI itself
+		// has no ACP mode.
+		command = []string{"agy_acp_server", "--uid="}
 	default:
 		return Image{}, fmt.Errorf("unsupported image %q", name)
 	}

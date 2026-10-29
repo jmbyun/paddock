@@ -9,7 +9,8 @@ paddock CLI ─────┐
 applications ──┘
 ```
 
-The initial built-in ACP images are `claude`, `codex`, and `opencode`. An ACP
+The built-in ACP images are `claude`, `codex`, `opencode`, and `antigravity`
+(see [Antigravity](#antigravity) for its install and sign-in). An ACP
 instance consists of an adapter process tree, working directory, environment,
 and provider-owned session. Conversation history remains in the underlying
 agent's session store; paddock persists only the metadata needed to manage
@@ -49,13 +50,15 @@ A listing is scoped to a working directory, and defaults to the current one.
 That is not a convenience: ACP scopes `session/list` to a directory, every agent
 organises its history the same way, and it is the question worth asking. Pass
 `--all` for every directory, which the file-backed images can answer and
-`opencode` cannot.
+`opencode` and `antigravity` cannot.
 
 `claude` and `codex` write transcripts paddock reads directly, which costs
-nothing and works with no agent running. `opencode` keeps its history in a
-database that is none of paddock's business, so it is asked over ACP
-`session/list` instead — correct for the same reason it is slower, since it
-starts an adapter to ask. Nothing is ever written back to any of them.
+nothing and works with no agent running. `opencode` and `antigravity` keep their
+history in stores that are none of paddock's business, so they are asked over
+ACP `session/list` instead — correct for the same reason it is slower, since it
+starts an adapter to ask. The images are asked at once, so a listing costs the
+slowest adapter rather than all of them. Nothing is ever written back to any of
+them.
 
 MCP servers passed with `--mcp` (`mcpServers` in the API) belong to the
 instance, not to one session opening: the daemon declares them again on every
@@ -79,7 +82,7 @@ Flags may come before or after the prompt.
 
 **Which agent.** `--image` names one, and a named image is never swapped for
 another. Without it, `PADDOCK_IMAGE` (one image, or a comma-separated order),
-then `claude`, `codex`, `opencode` in that order. An image that cannot start, or
+then `claude`, `codex`, `opencode`, `antigravity` in that order. An image that cannot start, or
 whose turn fails before it has written anything or called a tool — not
 installed, logged out, out of quota — hands the question to the next one. Once
 an agent has started answering it is never retried elsewhere: a second agent
@@ -117,6 +120,48 @@ turn, `--cwd` and `--mcp` are as for `run`.
 | 5 | answered, but a permission request was declined, so the answer may be incomplete |
 | 124 | `--timeout` passed; the turn was cancelled |
 | 130 | interrupted; the turn was cancelled |
+
+## Antigravity
+
+The `antigravity` image runs `agy_acp_server --uid=`, Google's own ACP server
+for Antigravity. It is a separate binary from the `agy` CLI, which has no ACP
+mode, and it is published in the [ACP registry](https://agentclientprotocol.com)
+as `antigravity-acp`: the registry's `registry.json` gives the archive URL and
+sha256 for each platform. paddock does not download it; put it on `PATH`.
+
+The archive holds `agy_acp_server.par` and the `localharness_external` it runs.
+Unpack both into one directory, mark both executable, and put a wrapper on
+`PATH` rather than a symlink — called through a symlink the server cannot find
+its harness:
+
+```sh
+#!/bin/sh
+dir=$HOME/.local/share/agy-acp/1.4.4
+: "${ANTIGRAVITY_HARNESS_PATH:=$dir/localharness_external}"
+export ANTIGRAVITY_HARNESS_PATH
+exec "$dir/agy_acp_server.par" "$@"
+```
+
+Sign in once before paddock uses it; until then `session/list` answers and
+`session/new` is refused with `Authentication required`. The server has no login
+command. Send it ACP `authenticate` instead, and it prints a Google sign-in link
+on stderr and waits for the redirect on a random `127.0.0.1` port:
+
+```sh
+{
+  printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"authenticate","params":{"methodId":"oauth-personal"}}'
+  sleep 600
+} | BROWSER=true agy_acp_server --uid= 2>&1 | grep -F -e accounts.google.com -e '"id":2'
+```
+
+Open the link anywhere; the `"id":2` reply means it is done. If the browser is
+on another machine the final redirect to `http://127.0.0.1:PORT/...` fails
+there; run `curl` on that URL on this machine to complete it. The token is kept
+in
+`~/.gemini/antigravity-acp/acp_token.json` (under `$GEMINI_HOME` when set), and
+`auth.type` is recorded in `settings.json` next to it.
 
 ## Monorepo
 

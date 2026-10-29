@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-Image = Literal["claude", "codex", "opencode"]
+Image = Literal["claude", "codex", "opencode", "antigravity"]
 InstanceState = Literal["starting", "running", "stopping"]
 
 

@@ -3,7 +3,7 @@
 ## Product model
 
 An **image** is one of the locally installed ACP implementations: `claude`,
-`codex`, or `opencode`. An **instance** is a daemon-owned adapter process tree
+`codex`, `opencode`, or `antigravity`. An **instance** is a daemon-owned adapter process tree
 with a working directory, environment, and provider session identifier.
 
 The underlying agent remains the source of truth for conversation history.
@@ -26,8 +26,9 @@ running. Reading them is bounded rather than exhaustive — candidates are order
 by last write and a query stops at a file and byte budget per image, so a
 directory with little in it cannot cost an account's entire history, and
 truncation only ever drops the oldest sessions. opencode keeps its history in a
-database, which paddock does not open; it is asked over ACP `session/list`,
-starting an adapter for the question and stopping it after. Nothing is written
+database and antigravity in its own trajectory files, which paddock does not
+open; each is asked over ACP `session/list`, starting an adapter for the
+question and stopping it after. The images are asked concurrently. Nothing is written
 back to either kind of store.
 
 An image that cannot answer — not installed, or asked without the directory it

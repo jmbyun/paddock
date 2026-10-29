@@ -1,6 +1,6 @@
 import http, { type ClientRequest, type IncomingMessage, type RequestOptions } from "node:http";
 
-export type Image = "claude" | "codex" | "opencode";
+export type Image = "claude" | "codex" | "opencode" | "antigravity";
 export type InstanceState = "starting" | "running" | "stopping";
 
 export interface Instance {

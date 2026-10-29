@@ -25,7 +25,7 @@ import (
 // defaultImages is the order `ask` tries when no image is named. It is fixed on
 // purpose: choosing by what the question is about would send the same command
 // to a different agent from one day to the next.
-var defaultImages = []string{"claude", "codex", "opencode"}
+var defaultImages = []string{"claude", "codex", "opencode", "antigravity"}
 
 // Exit codes. A script running `ask` needs to tell "the agent answered" from
 // "the agent declined" from "it never got to answer" without parsing text.
@@ -58,7 +58,7 @@ func askCommand(args []string) error {
 	var opts askOptions
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
 	fs.StringVar(&opts.host, "host", "", "daemon endpoint")
-	fs.StringVar(&opts.image, "image", "", "image to ask; default PADDOCK_IMAGE, then the first of claude, codex, opencode that answers")
+	fs.StringVar(&opts.image, "image", "", "image to ask; default PADDOCK_IMAGE, then the first of claude, codex, opencode, antigravity that answers")
 	fs.StringVar(&opts.cwd, "cwd", "", "working directory; defaults to the current one")
 	fs.StringVar(&opts.model, "model", "", "model, if the image offers it")
 	fs.StringVar(&opts.model, "m", "", "shorthand for --model")

@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,10 +36,13 @@ func historyStores(t *testing.T) (claude string, codex string) {
 	return claude, codex
 }
 
-// sessionManager is the entry point the API uses. opencode is absent from these
-// fixtures, so it drops out of every listing here on its own.
+// sessionManager is the entry point the API uses. The images that answer over
+// ACP are pointed at nothing, so they drop out of every listing here instead of
+// asking whatever agents the machine running the tests has installed.
 func sessionManager(t *testing.T) *Manager {
 	t.Helper()
+	t.Setenv("PADDOCK_IMAGE_OPENCODE_COMMAND", `["/nonexistent/opencode"]`)
+	t.Setenv("PADDOCK_IMAGE_ANTIGRAVITY_COMMAND", `["/nonexistent/agy_acp_server"]`)
 	manager, err := NewManager(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -176,5 +182,73 @@ func TestListSessionsStopsAtTheByteBudget(t *testing.T) {
 	sessions := listSessions(t, SessionQuery{CWD: "/tmp/other"})
 	if len(sessions) != 0 {
 		t.Fatalf("no fixture sits in the filtered directory: %#v", sessions)
+	}
+}
+
+// TestFakeListingAgent is not a test. Run as a child with PADDOCK_FAKE_LISTING=1
+// it is an ACP agent that knows one session in whatever directory it is asked
+// about, which is all a listing needs of it.
+func TestFakeListingAgent(t *testing.T) {
+	if os.Getenv("PADDOCK_FAKE_LISTING") != "1" {
+		return
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		var request struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				CWD string `json:"cwd"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &request) != nil {
+			continue
+		}
+		var result any
+		switch request.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}}
+		case "session/list":
+			result = map[string]any{"sessions": []map[string]any{{
+				"sessionId": "listed-1",
+				"cwd":       request.Params.CWD,
+				"title":     "antigravity prompt",
+				"updatedAt": "2026-01-02T03:04:05Z",
+			}}}
+		default:
+			continue
+		}
+		reply, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result})
+		fmt.Println(string(reply))
+	}
+	os.Exit(0)
+}
+
+func TestListSessionsAsksAntigravityOverACP(t *testing.T) {
+	historyStores(t)
+	manager := sessionManager(t)
+	argv, _ := json.Marshal([]string{os.Args[0], "-test.run=^TestFakeListingAgent$"})
+	t.Setenv("PADDOCK_IMAGE_ANTIGRAVITY_COMMAND", string(argv))
+	t.Setenv("PADDOCK_FAKE_LISTING", "1")
+	cwd := t.TempDir()
+
+	sessions, err := manager.Sessions(context.Background(), SessionQuery{CWD: cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("expected the one antigravity session: %#v", sessions)
+	}
+	listed := sessions[0]
+	if listed.Image != "antigravity" || listed.SessionID != "listed-1" || listed.CWD != cwd || listed.Title != "antigravity prompt" {
+		t.Fatalf("unexpected session: %#v", listed)
+	}
+	if listed.LoadSession == nil || !*listed.LoadSession {
+		t.Fatalf("the agent's loadSession answer should come with it: %#v", listed)
+	}
+
+	// Like opencode, it can only answer for a directory.
+	if _, err := manager.Sessions(context.Background(), SessionQuery{Images: []string{"antigravity"}}); err == nil {
+		t.Fatal("listing antigravity without a cwd should say what is missing")
 	}
 }

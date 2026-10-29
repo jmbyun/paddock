@@ -81,13 +81,14 @@ paths:
 
         Where the answer comes from depends on the image. claude and codex write
         transcripts the daemon reads directly, bounded by an internal file and
-        byte budget that only ever costs the oldest sessions. opencode keeps its
-        history in a database, so it is asked over ACP session/list, which
-        starts an adapter process and takes seconds rather than milliseconds.
+        byte budget that only ever costs the oldest sessions. opencode and
+        antigravity keep their history in their own stores, so they are asked
+        over ACP session/list, which starts an adapter process and takes seconds
+        rather than milliseconds. The images are asked concurrently.
 
 
         ACP scopes session/list to a working directory, so cwd is what makes a
-        listing complete: without it, opencode is left out. An image that cannot
+        listing complete: without it, opencode and antigravity are left out. An image that cannot
         answer is omitted rather than failing the listing, unless it is the only
         image named.
       parameters:
@@ -102,8 +103,8 @@ paths:
         - name: cwd
           in: query
           description: >-
-            The working directory to list sessions for. Required for opencode,
-            which cannot enumerate without one.
+            The working directory to list sessions for. Required for opencode
+            and antigravity, which cannot enumerate without one.
           schema:
             type: string
         - name: limit
@@ -327,7 +328,7 @@ components:
   schemas:
     Image:
       type: string
-      enum: [claude, codex, opencode]
+      enum: [claude, codex, opencode, antigravity]
     InstanceState:
       type: string
       enum: [starting, running, stopping]

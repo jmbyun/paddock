@@ -198,7 +198,7 @@ func sessionsCommand(args []string) error {
 		return err
 	}
 	// Defaulting to the current directory rather than to everything matches
-	// what the agents themselves do, and is the only way opencode can answer.
+	// what the agents themselves do, and is the only way opencode and antigravity can answer.
 	if *cwd == "" && !*all {
 		here, err := os.Getwd()
 		if err != nil {
