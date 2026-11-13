@@ -89,9 +89,13 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 	if err != nil {
 		return nil, nil, err
 	}
-	process, err := StartACP(m.ctx, image, req.CWD, req.Environment)
+	// An update of an npx adapter can take well past the 30 s below, and is
+	// what the retry after a broken cache has to wait out.
+	startCtx, cancelStart := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancelStart()
+	process, initializeResponse, err := startInitialized(m.ctx, startCtx, image, req.CWD, req.Environment)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("initialize ACP image: %w", err)
 	}
 	failed := true
 	defer func() {
@@ -104,10 +108,6 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 
 	initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	initializeResponse, err := process.Call(initCtx, "initialize", initializeParams())
-	if err != nil {
-		return nil, nil, fmt.Errorf("initialize ACP image: %w", err)
-	}
 	capabilities := parseInitialize(initializeResponse)
 	promptCapabilities, loadSession := capabilities.PromptCapabilities, capabilities.LoadSession
 	m.recordLoadSupport(req.Image, loadSession)
@@ -343,16 +343,14 @@ func (m *Manager) Logs(ctx context.Context, name string) ([]json.RawMessage, *AC
 	if err != nil {
 		return nil, nil, err
 	}
-	p, err := StartACP(m.ctx, image, instance.CWD, instance.environment)
+	startCtx, cancelStart := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancelStart()
+	p, _, err := startInitialized(m.ctx, startCtx, image, instance.CWD, instance.environment)
 	if err != nil {
 		return nil, nil, err
 	}
 	initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if _, err := p.Call(initCtx, "initialize", initializeParams()); err != nil {
-		_ = p.Stop(context.Background())
-		return nil, nil, err
-	}
 	events, unsubscribe := p.Subscribe()
 	collected := collectEvents(events)
 	if _, err := p.Call(initCtx, "session/load", map[string]any{"sessionId": instance.SessionID, "cwd": instance.CWD, "mcpServers": mcpServersParam(instance.mcpServers)}); err != nil {

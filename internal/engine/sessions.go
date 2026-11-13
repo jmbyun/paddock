@@ -168,7 +168,9 @@ func (m *Manager) askSessions(ctx context.Context, name string, query SessionQue
 	// Started under m.ctx rather than the request's, so a client that hangs up
 	// mid-question does not leave the adapter half-killed by two owners; the
 	// timeout below is what bounds the wait.
-	process, err := StartACP(m.ctx, image, query.CWD, nil)
+	askCtx, cancel := context.WithTimeout(ctx, sessionListTimeout)
+	defer cancel()
+	process, initialized, err := startInitialized(m.ctx, askCtx, image, query.CWD, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -177,12 +179,6 @@ func (m *Manager) askSessions(ctx context.Context, name string, query SessionQue
 		defer cancel()
 		_ = process.Stop(stopCtx)
 	}()
-	askCtx, cancel := context.WithTimeout(ctx, sessionListTimeout)
-	defer cancel()
-	initialized, err := process.Call(askCtx, "initialize", initializeParams())
-	if err != nil {
-		return nil, err
-	}
 	capabilities := parseInitialize(initialized)
 	m.recordLoadSupport(name, capabilities.LoadSession)
 	response, err := process.Call(askCtx, "session/list", map[string]any{"cwd": query.CWD})

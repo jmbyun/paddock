@@ -30,7 +30,14 @@ type ACPProcess struct {
 	subs      map[chan json.RawMessage]struct{}
 	nextID    atomic.Int64
 	waitErr   error
+	// The last lines the adapter wrote to stderr, kept so a start-up failure
+	// can be read for its cause.
+	stderrMu   sync.Mutex
+	stderr     []string
+	stderrDone chan struct{}
 }
+
+const stderrTailLines = 60
 
 func StartACP(ctx context.Context, image Image, cwd string, environment map[string]string) (*ACPProcess, error) {
 	if len(image.Command) == 0 {
@@ -65,13 +72,14 @@ func StartACP(ctx context.Context, image Image, cwd string, environment map[stri
 		return nil, fmt.Errorf("own %s process tree: %w", image.Name, err)
 	}
 	p := &ACPProcess{
-		cmd:     cmd,
-		tree:    tree,
-		stdin:   stdin,
-		events:  make(chan json.RawMessage, 256),
-		done:    make(chan struct{}),
-		pending: make(map[int64]chan json.RawMessage),
-		subs:    make(map[chan json.RawMessage]struct{}),
+		cmd:        cmd,
+		tree:       tree,
+		stdin:      stdin,
+		events:     make(chan json.RawMessage, 256),
+		done:       make(chan struct{}),
+		pending:    make(map[int64]chan json.RawMessage),
+		stderrDone: make(chan struct{}),
+		subs:       make(map[chan json.RawMessage]struct{}),
 	}
 	go p.readStdout(stdout)
 	go p.readStderr(stderr)
@@ -268,11 +276,34 @@ func (p *ACPProcess) removePending(id int64) {
 }
 
 func (p *ACPProcess) readStderr(r io.Reader) {
+	defer close(p.stderrDone)
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
+		p.stderrMu.Lock()
+		p.stderr = append(p.stderr, scanner.Text())
+		if len(p.stderr) > stderrTailLines {
+			p.stderr = p.stderr[len(p.stderr)-stderrTailLines:]
+		}
+		p.stderrMu.Unlock()
 		line, _ := json.Marshal(map[string]any{"method": "paddock/process-log", "params": map[string]string{"text": scanner.Text()}})
 		p.broadcast(line)
 	}
+}
+
+// stderrTail returns what the adapter last wrote to stderr. If it has exited,
+// it first waits briefly for the rest of that output to be read.
+func (p *ACPProcess) stderrTail() []string {
+	select {
+	case <-p.done:
+		select {
+		case <-p.stderrDone:
+		case <-time.After(2 * time.Second):
+		}
+	default:
+	}
+	p.stderrMu.Lock()
+	defer p.stderrMu.Unlock()
+	return append([]string(nil), p.stderr...)
 }
 
 func (p *ACPProcess) wait() {
