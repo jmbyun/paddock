@@ -68,7 +68,7 @@ func startInitialized(life, ctx context.Context, image Image, cwd string, enviro
 // startInitializedOnce hands back the process even on a failed initialize, so
 // the caller can read what it said before stopping it.
 func startInitializedOnce(life, ctx context.Context, image Image, cwd string, environment map[string]string) (*ACPProcess, json.RawMessage, error) {
-	if command, _, err := resolveImageCommand(image, environment); err == nil && filepath.Base(command) == "npx" {
+	if command, _, err := resolveImageCommand(image, environment); err == nil && isNpx(command) {
 		npxLaunch.Lock()
 		defer npxLaunch.Unlock()
 	}

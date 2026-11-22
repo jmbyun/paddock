@@ -95,6 +95,11 @@ func resolveImageCommand(image Image, environment map[string]string) (string, []
 			return command, nil, nil
 		}
 	}
+	if image.AdapterExecutable != "" {
+		if command, err := resolveCommand(image.AdapterExecutable, environment); err == nil && installedBy(command, image.AdapterPackage) {
+			return command, nil, nil
+		}
+	}
 	command, err := resolveCommand(image.Command[0], environment)
 	if err != nil {
 		return "", nil, err
@@ -118,16 +123,83 @@ func resolveCommand(command string, environment map[string]string) (string, erro
 		if directory == "" {
 			directory = "."
 		}
+		if runtime.GOOS == "windows" {
+			extensions, ok := environment["PATHEXT"]
+			if !ok {
+				extensions = os.Getenv("PATHEXT")
+			}
+			if found, ok := windowsExecutable(directory, command, extensions); ok {
+				return found, nil
+			}
+			continue
+		}
 		candidate := filepath.Join(directory, command)
 		info, err := os.Stat(candidate)
 		if err != nil || info.IsDir() {
 			continue
 		}
-		if runtime.GOOS == "windows" || info.Mode().Perm()&0o111 != 0 {
+		if info.Mode().Perm()&0o111 != 0 {
 			return candidate, nil
 		}
 	}
 	return "", fmt.Errorf("executable %q not found in instance PATH", command)
+}
+
+// windowsExecutable finds command in directory as Windows does: by the
+// extensions in PATHEXT. A file with none cannot be run there; npm leaves
+// one (a shell script) beside each .cmd it makes.
+func windowsExecutable(directory, command, pathext string) (string, bool) {
+	if pathext == "" {
+		pathext = ".com;.exe;.bat;.cmd"
+	}
+	var names []string
+	given := filepath.Ext(command)
+	for _, extension := range strings.Split(pathext, ";") {
+		if extension == "" {
+			continue
+		}
+		if !strings.HasPrefix(extension, ".") {
+			extension = "." + extension
+		}
+		if given != "" && strings.EqualFold(given, extension) {
+			names = append([]string{command}, names...)
+		}
+		names = append(names, command+strings.ToLower(extension))
+	}
+	for _, name := range names {
+		candidate := filepath.Join(directory, name)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+// shimLimit is well over what npm and pnpm write to start a package's
+// program.
+const shimLimit = 16 << 10
+
+// installedBy reports whether the program at path is pkg's: a link into the
+// package, or a small shim that names it.
+func installedBy(path, pkg string) bool {
+	mentions := func(text string) bool {
+		return strings.Contains(strings.ReplaceAll(text, `\`, "/"), pkg+"/")
+	}
+	if target, err := filepath.EvalSymlinks(path); err == nil && mentions(target) {
+		return true
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() > shimLimit {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	return err == nil && mentions(string(data))
+}
+
+// isNpx reports whether command is npx, which on Windows is npx.cmd.
+func isNpx(command string) bool {
+	name := filepath.Base(command)
+	return strings.EqualFold(strings.TrimSuffix(name, filepath.Ext(name)), "npx")
 }
 
 func mergeEnvironment(base []string, overrides map[string]string) []string {

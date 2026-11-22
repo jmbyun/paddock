@@ -11,6 +11,11 @@ type Image struct {
 	Name                string
 	Command             []string
 	PreferredExecutable string
+	// AdapterExecutable is the program AdapterPackage installs. It is used
+	// only when it is that package's: the deprecated
+	// @zed-industries/codex-acp installs a program of the same name.
+	AdapterExecutable string
+	AdapterPackage    string
 }
 
 func ResolveImage(name string) (Image, error) {
@@ -42,9 +47,14 @@ func ResolveImage(name string) (Image, error) {
 		}
 		return Image{Name: name, Command: command}, nil
 	}
-	preferred := ""
+	resolved := Image{Name: name, Command: command}
 	if name == "claude" || name == "codex" {
-		preferred = name + "-agent-acp"
+		resolved.PreferredExecutable = name + "-agent-acp"
 	}
-	return Image{Name: name, Command: command, PreferredExecutable: preferred}, nil
+	if name == "codex" {
+		// Unlike claude's, the package does not name its program *-agent-acp.
+		resolved.AdapterExecutable = "codex-acp"
+		resolved.AdapterPackage = "@agentclientprotocol/codex-acp"
+	}
+	return resolved, nil
 }
