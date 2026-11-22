@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 )
 
@@ -31,7 +32,12 @@ func ResolveImage(name string) (Image, error) {
 		// Google's own ACP server, a binary from the ACP registry rather than an
 		// npm package, so it is found on PATH like opencode. The agy CLI itself
 		// has no ACP mode.
-		command = []string{"agy_acp_server", "--uid="}
+		command = []string{"agy_acp_server"}
+		// The registry gives --uid= for Linux alone; on Windows the server
+		// refuses to start with it.
+		if runtime.GOOS == "linux" {
+			command = append(command, "--uid=")
+		}
 	default:
 		return Image{}, fmt.Errorf("unsupported image %q", name)
 	}
