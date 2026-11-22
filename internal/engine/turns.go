@@ -103,17 +103,16 @@ func (m *Manager) recordEvent(name string, payload json.RawMessage) {
 		instance.lastActivity = time.Now()
 		m.applyConfigUpdateLocked(instance, copyPayload)
 	}
-	subscribers := make([]chan JournalEvent, 0, len(m.eventSubscribers[name]))
+	// Under the lock, which is what a subscriber's channel is closed under:
+	// sending after the unlock met a channel closed meanwhile, and that is a
+	// panic. The send never waits.
 	for subscriber := range m.eventSubscribers[name] {
-		subscribers = append(subscribers, subscriber)
-	}
-	m.mu.Unlock()
-	for _, subscriber := range subscribers {
 		select {
 		case subscriber <- event:
 		default:
 		}
 	}
+	m.mu.Unlock()
 	// After the unlock: Respond takes the lock itself, and emits its own event.
 	if autoApprove {
 		m.autoApprovePermission(name, copyPayload)
