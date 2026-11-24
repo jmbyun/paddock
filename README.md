@@ -194,6 +194,27 @@ PADDOCK_HOST=tcp://127.0.0.1:4765 paddock ps
 
 See [installation and service notes](docs/install.md) for platform details.
 
+### Sharing one adapter process
+
+By default every instance has an adapter process of its own. With
+`PADDOCK_SHARE_IMAGES=codex` in the daemon's environment, codex instances whose
+environments agree, apart from per-bot keys (`TMPDIR`, `TMP`, `TEMP`,
+`GOCACHE`, `CLAUDE_CODE_TMPDIR`, `IMRS_BASE_BOT`), open their sessions in one
+codex-acp process instead: tens of megabytes a session rather than about
+200 MB an instance. The API stays the same, but:
+
+- The per-bot keys go to each session's stdio MCP servers, not to the
+  process, so the agent's own shell commands do not see them. The process
+  gets `PADDOCK_SHARED_PROCESS=1`, and `PADDOCK_SHARE_TMPDIR` as its temp
+  directory if that is set.
+- Stopping an instance closes its session; the process goes with the last.
+- Adapter stderr lines are journaled for every instance in the process, and
+  if the process dies, every instance in it loses it.
+- `exec` of a method outside `session/` is refused on a shared instance, and
+  its logs come from its journal.
+
+Unset or empty, nothing changes. Restart the daemon to turn it on or off.
+
 ## Install
 
 Linux and macOS users can install the latest self-hosted build and register a

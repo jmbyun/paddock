@@ -53,6 +53,9 @@ type Instance struct {
 	// a replayed conversation loses the tools it was held with.
 	mcpServers []json.RawMessage
 	process    *ACPProcess
+	// group is the shared process this instance is a session in, or nil when
+	// process is its own (share.go).
+	group *processGroup
 }
 
 type TurnState string

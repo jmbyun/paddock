@@ -54,6 +54,10 @@ func (m *Manager) observe(name string, process *ACPProcess) {
 func (m *Manager) fence(name string) {
 	m.mu.RLock()
 	fences := m.fences[name]
+	var exited <-chan struct{}
+	if instance := m.instances[name]; instance != nil && instance.group != nil {
+		exited = instance.process.done
+	}
 	m.mu.RUnlock()
 	if fences == nil {
 		return
@@ -61,6 +65,10 @@ func (m *Manager) fence(name string) {
 	done := make(chan struct{})
 	select {
 	case fences <- done:
+	case <-exited:
+		// A shared process's observer drains what it left and stops when
+		// the process dies: nobody takes the fence.
+		return
 	case <-time.After(5 * time.Second):
 		return
 	case <-m.ctx.Done():
@@ -302,7 +310,7 @@ func (m *Manager) startNext(name string) {
 	instance.turnsStarted++
 	instance.QueueDepth = len(m.queues[name])
 	_ = m.saveLocked()
-	process := instance.process
+	owner := instance
 	sessionID := instance.SessionID
 	m.mu.Unlock()
 
@@ -311,7 +319,7 @@ func (m *Manager) startNext(name string) {
 		var params map[string]any
 		_ = json.Unmarshal(turn.Params, &params)
 		params["sessionId"] = sessionID
-		response, err := process.CallStarted(m.ctx, "session/prompt", params, started)
+		response, err := callFor(m.ctx, owner, "session/prompt", params, started)
 		m.fence(name)
 		state := "completed"
 		message := ""
@@ -459,7 +467,7 @@ func (m *Manager) SetConfigOption(name, configID string, value any) (*InstanceSn
 		m.mu.RUnlock()
 		return nil, fmt.Errorf("instance %q not found", name)
 	}
-	process, sessionID := instance.process, instance.SessionID
+	owner, sessionID := instance, instance.SessionID
 	hasConfigOptions := len(instance.ConfigOptions) != 0 && string(instance.ConfigOptions) != "null" && string(instance.ConfigOptions) != "[]"
 	m.mu.RUnlock()
 	method := "session/set_config_option"
@@ -470,7 +478,7 @@ func (m *Manager) SetConfigOption(name, configID string, value any) (*InstanceSn
 	}
 	ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
 	defer cancel()
-	if _, err := process.Call(ctx, method, params); err != nil {
+	if _, err := callFor(ctx, owner, method, params, nil); err != nil {
 		return nil, err
 	}
 	m.mu.Lock()

@@ -27,7 +27,7 @@ type ACPProcess struct {
 	pendingMu sync.Mutex
 	pending   map[int64]chan json.RawMessage
 	subsMu    sync.Mutex
-	subs      map[chan json.RawMessage]struct{}
+	subs      map[chan json.RawMessage]func(json.RawMessage) bool
 	nextID    atomic.Int64
 	waitErr   error
 	// The last lines the adapter wrote to stderr, kept so a start-up failure
@@ -35,6 +35,11 @@ type ACPProcess struct {
 	stderrMu   sync.Mutex
 	stderr     []string
 	stderrDone chan struct{}
+	// owners names, for a process shared by several instances (share.go),
+	// which instance sent each request, so its answer is journaled for that
+	// instance alone. Unused by a process that serves one instance.
+	ownersMu sync.Mutex
+	owners   map[int64]string
 }
 
 const stderrTailLines = 60
@@ -79,7 +84,7 @@ func StartACP(ctx context.Context, image Image, cwd string, environment map[stri
 		done:       make(chan struct{}),
 		pending:    make(map[int64]chan json.RawMessage),
 		stderrDone: make(chan struct{}),
-		subs:       make(map[chan json.RawMessage]struct{}),
+		subs:       make(map[chan json.RawMessage]func(json.RawMessage) bool),
 	}
 	go p.readStdout(stdout)
 	go p.readStderr(stderr)
@@ -223,15 +228,53 @@ func mergeEnvironment(base []string, overrides map[string]string) []string {
 func (p *ACPProcess) PID() int { return p.cmd.Process.Pid }
 
 func (p *ACPProcess) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	return p.call(ctx, method, params, nil)
+	return p.call(ctx, "", method, params, nil)
 }
 
 func (p *ACPProcess) CallStarted(ctx context.Context, method string, params any, started chan<- struct{}) (json.RawMessage, error) {
-	return p.call(ctx, method, params, started)
+	return p.call(ctx, "", method, params, started)
 }
 
-func (p *ACPProcess) call(ctx context.Context, method string, params any, started chan<- struct{}) (json.RawMessage, error) {
+// CallFor is CallStarted on behalf of one of the instances sharing p: the
+// answer is remembered as theirs (see ownerOf).
+func (p *ACPProcess) CallFor(ctx context.Context, owner, method string, params any, started chan<- struct{}) (json.RawMessage, error) {
+	return p.call(ctx, owner, method, params, started)
+}
+
+// ownerOf is the instance that sent request id through CallFor. It is kept
+// a while after the answer, since the answer reaches its caller before the
+// subscribers that journal it.
+func (p *ACPProcess) ownerOf(id int64) string {
+	p.ownersMu.Lock()
+	defer p.ownersMu.Unlock()
+	return p.owners[id]
+}
+
+func (p *ACPProcess) setOwner(id int64, owner string) {
+	p.ownersMu.Lock()
+	defer p.ownersMu.Unlock()
+	if p.owners == nil {
+		p.owners = make(map[int64]string)
+	}
+	p.owners[id] = owner
+}
+
+func (p *ACPProcess) forgetOwner(id int64) {
+	time.AfterFunc(ownerMemory, func() {
+		p.ownersMu.Lock()
+		delete(p.owners, id)
+		p.ownersMu.Unlock()
+	})
+}
+
+const ownerMemory = 30 * time.Second
+
+func (p *ACPProcess) call(ctx context.Context, owner, method string, params any, started chan<- struct{}) (json.RawMessage, error) {
 	id := p.nextID.Add(1)
+	if owner != "" {
+		p.setOwner(id, owner)
+		defer p.forgetOwner(id)
+	}
 	frame := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
 	response := make(chan json.RawMessage, 1)
 	p.pendingMu.Lock()
@@ -270,9 +313,15 @@ func (p *ACPProcess) Write(frame any) error {
 }
 
 func (p *ACPProcess) Subscribe() (<-chan json.RawMessage, func()) {
+	return p.SubscribeFiltered(nil)
+}
+
+// SubscribeFiltered is Subscribe for the frames keep accepts; nil keeps all.
+// keep runs on the reader, in order, and must not block.
+func (p *ACPProcess) SubscribeFiltered(keep func(json.RawMessage) bool) (<-chan json.RawMessage, func()) {
 	ch := make(chan json.RawMessage, 256)
 	p.subsMu.Lock()
-	p.subs[ch] = struct{}{}
+	p.subs[ch] = keep
 	p.subsMu.Unlock()
 	return ch, func() {
 		p.subsMu.Lock()
@@ -285,6 +334,11 @@ func (p *ACPProcess) Subscribe() (<-chan json.RawMessage, func()) {
 }
 
 func (p *ACPProcess) Stop(ctx context.Context) error {
+	if p == nil {
+		// Logs of a shared instance come from its journal, with no process
+		// of their own for the caller to stop.
+		return nil
+	}
 	_ = p.stdin.Close()
 	if err := p.tree.Stop(2 * time.Second); err != nil {
 		return err
@@ -333,7 +387,10 @@ func (p *ACPProcess) routeResponse(raw json.RawMessage) {
 func (p *ACPProcess) broadcast(raw json.RawMessage) {
 	p.subsMu.Lock()
 	defer p.subsMu.Unlock()
-	for ch := range p.subs {
+	for ch, keep := range p.subs {
+		if keep != nil && !keep(raw) {
+			continue
+		}
 		select {
 		case ch <- raw:
 		default:

@@ -32,7 +32,13 @@ type Manager struct {
 	// a new daemon generation has no business asserting what an adapter that
 	// may have been upgraded underneath it still supports.
 	loadSupport map[string]bool
-	statePath   string
+	// share names the images whose instances share an adapter process, and
+	// groups holds those processes by share key (share.go). shareMu makes
+	// opening a session in a shared process one at a time.
+	share     map[string]bool
+	groups    map[string]*processGroup
+	shareMu   sync.Mutex
+	statePath string
 	ctx         context.Context
 	cancel      context.CancelFunc
 }
@@ -59,7 +65,7 @@ const journalSlack = 2048
 
 func NewManager(statePath string) (*Manager, error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{instances: make(map[string]*Instance), turns: make(map[string]bool), activeTurns: make(map[string]*activeTurn), queues: make(map[string][]QueuedTurn), journal: make(map[string][]JournalEvent), sequences: make(map[string]uint64), pendingRequests: make(map[string]map[string]json.RawMessage), eventSubscribers: make(map[string]map[chan JournalEvent]struct{}), fences: make(map[string]chan chan struct{}), loadSupport: make(map[string]bool), statePath: statePath, ctx: ctx, cancel: cancel}
+	m := &Manager{instances: make(map[string]*Instance), turns: make(map[string]bool), activeTurns: make(map[string]*activeTurn), queues: make(map[string][]QueuedTurn), journal: make(map[string][]JournalEvent), sequences: make(map[string]uint64), pendingRequests: make(map[string]map[string]json.RawMessage), eventSubscribers: make(map[string]map[chan JournalEvent]struct{}), fences: make(map[string]chan chan struct{}), loadSupport: make(map[string]bool), share: shareImages(), groups: make(map[string]*processGroup), statePath: statePath, ctx: ctx, cancel: cancel}
 	if err := m.restorePrevious(); err != nil {
 		cancel()
 		return nil, err
@@ -93,6 +99,9 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 	// what the retry after a broken cache has to wait out.
 	startCtx, cancelStart := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancelStart()
+	if key, ok := m.shareKey(req); ok {
+		return m.createShared(ctx, startCtx, mode, req, image, key)
+	}
 	process, initializeResponse, err := startInitialized(m.ctx, startCtx, image, req.CWD, req.Environment)
 	if err != nil {
 		return nil, nil, fmt.Errorf("initialize ACP image: %w", err)
@@ -198,6 +207,13 @@ func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.R
 		return nil, nil, fmt.Errorf("instance %q not found", name)
 	}
 	_, isMethod := frame["method"]
+	if isMethod && instance.group != nil {
+		var method string
+		if json.Unmarshal(frame["method"], &method) != nil || !strings.HasPrefix(method, "session/") {
+			m.mu.Unlock()
+			return nil, nil, fmt.Errorf("instance %q shares its process: only session/ methods can be sent to it", name)
+		}
+	}
 	if isMethod && m.turns[name] {
 		m.mu.Unlock()
 		return nil, nil, fmt.Errorf("instance %q already has an active turn", name)
@@ -207,7 +223,7 @@ func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.R
 	}
 	m.mu.Unlock()
 
-	events, unsubscribe := instance.process.Subscribe()
+	events, unsubscribe := m.subscribeInstance(instance)
 	done := make(chan error, 1)
 	if !isMethod {
 		if err := m.Respond(name, frame); err != nil {
@@ -242,7 +258,7 @@ func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.R
 		object["sessionId"] = instance.SessionID
 	}
 	go func() {
-		_, err := instance.process.Call(ctx, method, params)
+		_, err := callFor(ctx, instance, method, params, nil)
 		unsubscribe()
 		m.clearTurn(name)
 		done <- err
@@ -339,6 +355,9 @@ func (m *Manager) Logs(ctx context.Context, name string) ([]json.RawMessage, *AC
 	if instance == nil {
 		return nil, nil, fmt.Errorf("instance %q not found", name)
 	}
+	if instance.group != nil {
+		return m.sharedLogs(name), nil, nil
+	}
 	image, err := ResolveImage(instance.Image)
 	if err != nil {
 		return nil, nil, err
@@ -371,8 +390,17 @@ func (m *Manager) Subscribe(name string) (<-chan json.RawMessage, func(), error)
 	if instance == nil {
 		return nil, nil, fmt.Errorf("instance %q not found", name)
 	}
-	events, unsubscribe := instance.process.Subscribe()
+	events, unsubscribe := m.subscribeInstance(instance)
 	return events, unsubscribe, nil
+}
+
+// subscribeInstance follows what an instance's process writes: all of it, or
+// for a shared process the part that belongs to this instance.
+func (m *Manager) subscribeInstance(instance *Instance) (<-chan json.RawMessage, func()) {
+	if instance.group != nil {
+		return m.subscribeShared(instance.group, instance.Name)
+	}
+	return instance.process.Subscribe()
 }
 
 func (m *Manager) Stop(ctx context.Context, name string) error {
@@ -384,8 +412,10 @@ func (m *Manager) Stop(ctx context.Context, name string) error {
 	}
 	instance.State = StateStopping
 	m.mu.Unlock()
-	if err := instance.process.Stop(ctx); err != nil {
-		return err
+	if instance.group == nil || m.leaveGroup(ctx, instance) {
+		if err := instance.process.Stop(ctx); err != nil {
+			return err
+		}
 	}
 	m.mu.Lock()
 	// End every event stream that was following this instance. Left open, a
@@ -418,7 +448,12 @@ func (m *Manager) Close() error {
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	stopped := make(map[*ACPProcess]bool)
 	for _, instance := range instances {
+		if stopped[instance.process] {
+			continue
+		}
+		stopped[instance.process] = true
 		_ = instance.process.Stop(ctx)
 	}
 	return nil
