@@ -20,3 +20,14 @@ func TestOnlyLinuxAntigravityGetsUID(t *testing.T) {
 		t.Fatalf("command %q, want %q", image.Command, want)
 	}
 }
+
+func TestGrokUsesACPStdio(t *testing.T) {
+	t.Setenv("PADDOCK_IMAGE_GROK_COMMAND", "")
+	image, err := ResolveImage("grok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"grok", "agent", "stdio"}; image.Name != "grok" || !slices.Equal(image.Command, want) {
+		t.Fatalf("image = %+v, want grok with %q", image, want)
+	}
+}

@@ -28,6 +28,8 @@ func ResolveImage(name string) (Image, error) {
 		command = []string{"npx", "-y", "--package", "@agentclientprotocol/codex-acp", "codex-acp"}
 	case "opencode":
 		command = []string{"opencode", "acp"}
+	case "grok":
+		command = []string{"grok", "agent", "stdio"}
 	case "antigravity":
 		// Google's own ACP server, a binary from the ACP registry rather than an
 		// npm package, so it is found on PATH like opencode. The agy CLI itself
