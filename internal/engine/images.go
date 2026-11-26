@@ -11,6 +11,7 @@ import (
 type Image struct {
 	Name                string
 	Command             []string
+	Managed             bool
 	PreferredExecutable string
 	// AdapterExecutable is the program AdapterPackage installs. It is used
 	// only when it is that package's: the deprecated

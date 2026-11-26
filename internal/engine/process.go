@@ -69,6 +69,9 @@ func StartACP(ctx context.Context, image Image, cwd string, environment map[stri
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		if image.Managed {
+			return nil, fmt.Errorf("start managed %s; repair it in Settings > Agents > Harnesses: %w", image.Name, err)
+		}
 		return nil, fmt.Errorf("start %s: %w", image.Name, err)
 	}
 	tree, err := ownProcessTree(cmd)
@@ -93,6 +96,17 @@ func StartACP(ctx context.Context, image Image, cwd string, environment map[stri
 }
 
 func resolveImageCommand(image Image, environment map[string]string) (string, []string, error) {
+	if image.Managed {
+		if len(image.Command) == 0 || !filepath.IsAbs(image.Command[0]) {
+			return "", nil, errors.New("managed executable must be an absolute path")
+		}
+		command := image.Command[0]
+		info, err := os.Stat(command)
+		if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0) {
+			return "", nil, errors.New("managed executable is unavailable; install or repair it in Settings > Agents > Harnesses")
+		}
+		return command, image.Command[1:], nil
+	}
 	// Avoid invoking npx on every launch when the adapter is already installed.
 	// Concurrent npx installs share a cache and can race, leaving it unusable.
 	if image.PreferredExecutable != "" {

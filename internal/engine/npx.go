@@ -42,6 +42,10 @@ func startInitialized(life, ctx context.Context, image Image, cwd string, enviro
 	if err == nil || process == nil {
 		return process, response, err
 	}
+	if image.Managed {
+		stopProcess(process)
+		return nil, nil, err
+	}
 	roots := corruptNpxCaches(process.stderrTail())
 	stopProcess(process)
 	if len(roots) == 0 || ctx.Err() != nil {
@@ -68,7 +72,7 @@ func startInitialized(life, ctx context.Context, image Image, cwd string, enviro
 // startInitializedOnce hands back the process even on a failed initialize, so
 // the caller can read what it said before stopping it.
 func startInitializedOnce(life, ctx context.Context, image Image, cwd string, environment map[string]string) (*ACPProcess, json.RawMessage, error) {
-	if command, _, err := resolveImageCommand(image, environment); err == nil && isNpx(command) {
+	if command, _, err := resolveImageCommand(image, environment); err == nil && !image.Managed && isNpx(command) {
 		npxLaunch.Lock()
 		defer npxLaunch.Unlock()
 	}

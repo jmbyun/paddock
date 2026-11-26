@@ -102,3 +102,35 @@ func TestMergeEnvironmentReplacesValues(t *testing.T) {
 		t.Fatalf("HOME entries = %d, value = %q", counts["HOME"], values["HOME"])
 	}
 }
+
+func TestManagedImageDoesNotFallBack(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PADDOCK_MANAGED_AGENTS_DIR", root)
+	exe := "opencode"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	managed := filepath.Join(root, "opencode", "version", "bin", exe)
+	if err := os.MkdirAll(filepath.Dir(managed), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(managed, []byte("fixture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argv := []string{managed, "acp"}
+	if err := validateManagedCommand("opencode", argv); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateManagedCommand("opencode", []string{managed, "run"}); err == nil {
+		t.Fatal("allowed arbitrary managed argv")
+	}
+	if err := validateManagedCommand("opencode", []string{filepath.Join(t.TempDir(), exe), "acp"}); err == nil {
+		t.Fatal("accepted executable outside managed root")
+	}
+	if err := os.Remove(managed); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := resolveImageCommand(Image{Managed: true, Command: argv, PreferredExecutable: exe}, nil); err == nil {
+		t.Fatal("missing managed executable fell back")
+	}
+}

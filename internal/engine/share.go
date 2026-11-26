@@ -92,6 +92,10 @@ func (m *Manager) shareKey(req CreateRequest) (string, bool) {
 	sort.Strings(keys)
 	var b strings.Builder
 	b.WriteString(req.Image)
+	for _, arg := range req.ManagedCommand {
+		b.WriteString("\x00argv:")
+		b.WriteString(arg)
+	}
 	for _, key := range keys {
 		b.WriteString("\x00" + key + "=" + req.Environment[key])
 	}
@@ -393,7 +397,7 @@ func (m *Manager) createShared(ctx context.Context, startCtx context.Context, mo
 		} `json:"result"`
 	}
 	_ = json.Unmarshal(response, &sessionEnvelope)
-	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: g.process.PID(), Turn: TurnIdle, PromptCapabilities: g.promptCapabilities, LoadSession: g.loadSession, Modes: sessionEnvelope.Result.Modes, ConfigOptions: sessionEnvelope.Result.ConfigOptions, AutoRemove: req.AutoRemove, environment: req.Environment, mcpServers: req.MCPServers, process: g.process, group: g, lastActivity: time.Now()}
+	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: g.process.PID(), Turn: TurnIdle, PromptCapabilities: g.promptCapabilities, LoadSession: g.loadSession, Modes: sessionEnvelope.Result.Modes, ConfigOptions: sessionEnvelope.Result.ConfigOptions, AutoRemove: req.AutoRemove, environment: req.Environment, managedCommand: req.ManagedCommand, mcpServers: req.MCPServers, process: g.process, group: g, lastActivity: time.Now()}
 	m.mu.Lock()
 	if _, exists := m.instances[req.Name]; exists {
 		m.mu.Unlock()

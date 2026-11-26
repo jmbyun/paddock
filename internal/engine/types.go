@@ -41,8 +41,9 @@ type Instance struct {
 	// AutoRemove marks an instance created for one question: the daemon stops
 	// it once its turns have run out, and reaps it if nobody ever asks or the
 	// client that was going to answer it went away mid-turn.
-	AutoRemove  bool `json:"autoRemove"`
-	environment map[string]string
+	AutoRemove     bool `json:"autoRemove"`
+	environment    map[string]string
+	managedCommand []string
 	// turnsStarted and lastActivity are what the reaper judges an AutoRemove
 	// instance by. Neither is worth persisting: a restored instance starts its
 	// grace period again.
@@ -97,11 +98,12 @@ type JournalEvent struct {
 }
 
 type CreateRequest struct {
-	Name        string            `json:"name"`
-	Image       string            `json:"image"`
-	CWD         string            `json:"cwd"`
-	SessionID   string            `json:"sessionId,omitempty"`
-	Environment map[string]string `json:"environment,omitempty"`
+	Name           string            `json:"name"`
+	Image          string            `json:"image"`
+	CWD            string            `json:"cwd"`
+	SessionID      string            `json:"sessionId,omitempty"`
+	Environment    map[string]string `json:"environment,omitempty"`
+	ManagedCommand []string          `json:"managedCommand,omitempty"`
 	// MCPServers are ACP MCP server definitions, kept in their provider-defined
 	// shape and passed through to session/new, session/load, and session/resume.
 	MCPServers []json.RawMessage `json:"mcpServers,omitempty"`

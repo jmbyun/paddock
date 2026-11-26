@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -37,6 +38,8 @@ func handler(manager *engine.Manager) http.Handler {
 	mux.HandleFunc("POST /v1/instances", createHandler(manager, "run"))
 	mux.HandleFunc("POST /v1/instances/load", createHandler(manager, "load"))
 	mux.HandleFunc("POST /v1/instances/resume", createHandler(manager, "resume"))
+	mux.HandleFunc("POST /v1/managed-instances", createManagedHandler(manager, "run"))
+	mux.HandleFunc("POST /v1/managed-instances/load", createManagedHandler(manager, "load"))
 	mux.HandleFunc("POST /v1/instances/{name}/exec", execHandler(manager))
 	mux.HandleFunc("GET /v1/instances/{name}/logs", logsHandler(manager))
 	mux.HandleFunc("POST /v1/instances/{name}/turns", enqueueTurnHandler(manager))
@@ -233,11 +236,23 @@ func pageEvents(replay []engine.JournalEvent, before uint64, limit int) []engine
 	return replay
 }
 
+func createManagedHandler(manager *engine.Manager, mode string) http.HandlerFunc {
+	return createInstanceHandler(manager, mode, true)
+}
+
 func createHandler(manager *engine.Manager, mode string) http.HandlerFunc {
+	return createInstanceHandler(manager, mode, false)
+}
+
+func createInstanceHandler(manager *engine.Manager, mode string, managed bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req engine.CreateRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if managed != (len(req.ManagedCommand) > 0) {
+			writeError(w, http.StatusBadRequest, errors.New("managed command requires the managed instance route"))
 			return
 		}
 		instance, replay, err := manager.Create(r.Context(), mode, req)

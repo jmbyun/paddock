@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -39,8 +40,8 @@ type Manager struct {
 	groups    map[string]*processGroup
 	shareMu   sync.Mutex
 	statePath string
-	ctx         context.Context
-	cancel      context.CancelFunc
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
 type activeTurn struct {
@@ -91,9 +92,23 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 		return nil, nil, errLoadUnsupported(req.Image)
 	}
 
-	image, err := ResolveImage(req.Image)
-	if err != nil {
-		return nil, nil, err
+	image := Image{Name: req.Image, Managed: true, Command: req.ManagedCommand}
+	if len(req.ManagedCommand) == 0 {
+		var err error
+		image, err = ResolveImage(req.Image)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if image.Managed && (req.Image == "claude" || req.Image == "codex") {
+		req.Environment = maps.Clone(req.Environment)
+		if req.Environment == nil {
+			req.Environment = make(map[string]string)
+		}
+		req.Environment["NODE_OPTIONS"] = ""
+		req.Environment["NODE_PATH"] = ""
+		req.Environment["CODEX_PATH"] = ""
+		req.Environment["CLAUDE_CODE_EXECUTABLE"] = ""
 	}
 	// An update of an npx adapter can take well past the 30 s below, and is
 	// what the retry after a broken cache has to wait out.
@@ -172,7 +187,7 @@ func (m *Manager) Create(ctx context.Context, mode string, req CreateRequest) (*
 		} `json:"result"`
 	}
 	_ = json.Unmarshal(response, &sessionEnvelope)
-	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: process.PID(), Turn: TurnIdle, PromptCapabilities: promptCapabilities, LoadSession: loadSession, Modes: sessionEnvelope.Result.Modes, ConfigOptions: sessionEnvelope.Result.ConfigOptions, AutoRemove: req.AutoRemove, environment: req.Environment, mcpServers: req.MCPServers, process: process, lastActivity: time.Now()}
+	instance := &Instance{Name: req.Name, Image: req.Image, SessionID: sessionID, CWD: req.CWD, State: StateRunning, CreatedAt: time.Now().UTC(), PID: process.PID(), Turn: TurnIdle, PromptCapabilities: promptCapabilities, LoadSession: loadSession, Modes: sessionEnvelope.Result.Modes, ConfigOptions: sessionEnvelope.Result.ConfigOptions, AutoRemove: req.AutoRemove, environment: req.Environment, managedCommand: req.ManagedCommand, mcpServers: req.MCPServers, process: process, lastActivity: time.Now()}
 	m.mu.Lock()
 	m.instances[req.Name] = instance
 	err = m.saveLocked()
@@ -473,6 +488,11 @@ func validateCreate(mode string, req CreateRequest) error {
 	if mode != "run" && req.SessionID == "" {
 		return errors.New("sessionId is required")
 	}
+	if len(req.ManagedCommand) > 0 {
+		if err := validateManagedCommand(req.Image, req.ManagedCommand); err != nil {
+			return err
+		}
+	}
 	for _, server := range req.MCPServers {
 		var object map[string]any
 		if json.Unmarshal(server, &object) != nil {
@@ -557,21 +577,22 @@ type persistedState struct {
 }
 
 type persistedInstance struct {
-	Name        string            `json:"name"`
-	Image       string            `json:"image"`
-	SessionID   string            `json:"sessionId"`
-	CWD         string            `json:"cwd"`
-	PID         int               `json:"pid"`
-	Queue       []QueuedTurn      `json:"queue,omitempty"`
-	Environment map[string]string `json:"environment,omitempty"`
-	MCPServers  []json.RawMessage `json:"mcpServers,omitempty"`
-	AutoRemove  bool              `json:"autoRemove,omitempty"`
+	Name           string            `json:"name"`
+	Image          string            `json:"image"`
+	SessionID      string            `json:"sessionId"`
+	CWD            string            `json:"cwd"`
+	PID            int               `json:"pid"`
+	Queue          []QueuedTurn      `json:"queue,omitempty"`
+	Environment    map[string]string `json:"environment,omitempty"`
+	ManagedCommand []string          `json:"managedCommand,omitempty"`
+	MCPServers     []json.RawMessage `json:"mcpServers,omitempty"`
+	AutoRemove     bool              `json:"autoRemove,omitempty"`
 }
 
 func (m *Manager) saveLocked() error {
 	state := persistedState{}
 	for _, instance := range m.instances {
-		state.Instances = append(state.Instances, persistedInstance{Name: instance.Name, Image: instance.Image, SessionID: instance.SessionID, CWD: instance.CWD, PID: instance.PID, Queue: append([]QueuedTurn(nil), m.queues[instance.Name]...), Environment: instance.environment, MCPServers: instance.mcpServers, AutoRemove: instance.AutoRemove})
+		state.Instances = append(state.Instances, persistedInstance{Name: instance.Name, Image: instance.Image, SessionID: instance.SessionID, CWD: instance.CWD, PID: instance.PID, Queue: append([]QueuedTurn(nil), m.queues[instance.Name]...), Environment: instance.environment, ManagedCommand: instance.managedCommand, MCPServers: instance.mcpServers, AutoRemove: instance.AutoRemove})
 	}
 	if err := os.MkdirAll(filepath.Dir(m.statePath), 0o700); err != nil {
 		return err
@@ -604,7 +625,7 @@ func (m *Manager) restorePrevious() error {
 	}
 	for _, previous := range state.Instances {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		_, _, createErr := m.Create(ctx, "load", CreateRequest{Name: previous.Name, Image: previous.Image, SessionID: previous.SessionID, CWD: previous.CWD, Environment: previous.Environment, MCPServers: previous.MCPServers, AutoRemove: previous.AutoRemove})
+		_, _, createErr := m.Create(ctx, "load", CreateRequest{Name: previous.Name, Image: previous.Image, SessionID: previous.SessionID, CWD: previous.CWD, Environment: previous.Environment, ManagedCommand: previous.ManagedCommand, MCPServers: previous.MCPServers, AutoRemove: previous.AutoRemove})
 		cancel()
 		if createErr != nil {
 			continue
