@@ -27,6 +27,10 @@ func ResolveImage(name string) (Image, error) {
 		command = []string{"npx", "-y", "--package", "@agentclientprotocol/claude-agent-acp", "claude-agent-acp"}
 	case "codex":
 		command = []string{"npx", "-y", "--package", "@agentclientprotocol/codex-acp", "codex-acp"}
+	case "kilo":
+		command = []string{"kilo", "acp"}
+	case "copilot":
+		command = []string{"copilot", "--acp", "--stdio"}
 	case "opencode":
 		command = []string{"opencode", "acp"}
 	case "grok":

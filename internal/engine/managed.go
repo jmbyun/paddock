@@ -76,6 +76,14 @@ func validateManagedCommand(image string, argv []string) error {
 		if inTree(argv[0], "node", node...) && inTree(argv[1], image, "node_modules", "@agentclientprotocol", adapter, "dist", "index.js") {
 			return nil
 		}
+	case "kilo":
+		if len(argv) == 2 && argv[1] == "acp" && inTree(argv[0], image, "kilo"+ext) {
+			return nil
+		}
+	case "copilot":
+		if len(argv) == 3 && argv[1] == "--acp" && argv[2] == "--stdio" && inTree(argv[0], image, "copilot"+ext) {
+			return nil
+		}
 	case "opencode":
 		if len(argv) == 2 && argv[1] == "acp" && inTree(argv[0], image, "bin", "opencode"+ext) {
 			return nil
