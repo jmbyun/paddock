@@ -298,14 +298,15 @@ func (m *Manager) Enqueue(name string, params json.RawMessage, interrupt bool) (
 func (m *Manager) startNext(name string) {
 	m.mu.Lock()
 	instance := m.instances[name]
-	if instance == nil || m.activeTurns[name] != nil || len(m.queues[name]) == 0 {
+	if instance == nil || m.activeTurns[name] != nil || m.turns[name] || len(m.queues[name]) == 0 {
 		m.mu.Unlock()
 		return
 	}
 	turn := m.queues[name][0]
 	m.queues[name] = m.queues[name][1:]
 	started := make(chan struct{})
-	m.activeTurns[name] = &activeTurn{id: turn.ID, started: started}
+	active := &activeTurn{id: turn.ID, started: started}
+	m.activeTurns[name] = active
 	instance.Turn = TurnRunning
 	instance.turnsStarted++
 	instance.QueueDepth = len(m.queues[name])
@@ -335,8 +336,9 @@ func (m *Manager) startNext(name string) {
 		} else {
 			stopReason = promptStopReason(response)
 		}
+		active.cancelMu.Lock()
 		m.mu.Lock()
-		if current := m.activeTurns[name]; current != nil && current.id == turn.ID {
+		if m.activeTurns[name] == active {
 			delete(m.activeTurns, name)
 			if currentInstance := m.instances[name]; currentInstance != nil {
 				currentInstance.Turn = TurnIdle
@@ -344,6 +346,7 @@ func (m *Manager) startNext(name string) {
 		}
 		_ = m.saveLocked()
 		m.mu.Unlock()
+		active.cancelMu.Unlock()
 		ended := map[string]any{"state": state, "turnId": turn.ID, "message": message}
 		if stopReason != "" {
 			ended["stopReason"] = stopReason
@@ -381,14 +384,15 @@ func (m *Manager) CancelTurn(name string, clearQueue bool) error {
 		m.queues[name] = nil
 		instance.QueueDepth = 0
 	}
-	if active != nil {
+	sendCancel := active != nil && !active.cancelling
+	if sendCancel {
 		active.cancelling = true
 		instance.Turn = TurnCancelling
 	}
 	_ = m.saveLocked()
 	process := instance.process
 	sessionID := instance.SessionID
-	if active == nil {
+	if !sendCancel {
 		m.mu.Unlock()
 		return nil
 	}
@@ -398,6 +402,14 @@ func (m *Manager) CancelTurn(name string, clearQueue bool) error {
 	case <-started:
 	case <-m.ctx.Done():
 		return m.ctx.Err()
+	}
+	active.cancelMu.Lock()
+	defer active.cancelMu.Unlock()
+	m.mu.RLock()
+	stillActive := m.activeTurns[name] == active
+	m.mu.RUnlock()
+	if !stillActive {
+		return nil
 	}
 	m.syntheticEvent(name, "paddock/turn", map[string]any{"state": "cancelling", "turnId": active.id})
 	return process.Write(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": sessionID}})

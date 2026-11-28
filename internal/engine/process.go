@@ -380,9 +380,12 @@ func (p *ACPProcess) readStdout(r io.Reader) {
 
 func (p *ACPProcess) routeResponse(raw json.RawMessage) {
 	var envelope struct {
-		ID json.RawMessage `json:"id"`
+		ID     json.RawMessage `json:"id"`
+		Method json.RawMessage `json:"method"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil || len(envelope.ID) == 0 {
+	// JSON-RPC request IDs belong to their sender. An agent request can
+	// reuse our pending ID and must only reach the regular broadcast path.
+	if json.Unmarshal(raw, &envelope) != nil || len(envelope.ID) == 0 || len(envelope.Method) != 0 {
 		return
 	}
 	var id int64

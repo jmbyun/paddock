@@ -131,6 +131,10 @@ func TestManagerQueueInterruptAndPendingRequest(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	rawPrompt := map[string]json.RawMessage{"method": json.RawMessage(`"session/prompt"`), "params": slow}
+	if _, _, err := manager.Exec(ctx, "queue", rawPrompt); err == nil {
+		t.Fatal("raw prompt overlapped a queued prompt")
+	}
 	next := json.RawMessage(`{"prompt":[{"type":"text","text":"permission"}]}`)
 	if _, err := manager.Enqueue("queue", next, true); err != nil {
 		t.Fatal(err)
@@ -182,6 +186,52 @@ func TestManagerQueueInterruptAndPendingRequest(t *testing.T) {
 	// the only record of the prompt a reloading client can rebuild from.
 	if !strings.Contains(joined, `"action":"enqueued"`) || !strings.Contains(joined, `"text":"slow"`) {
 		t.Fatalf("journal missed the enqueued prompt: %s", joined)
+	}
+
+	// A disconnected Exec client must not release the adapter's prompt slot.
+	clientCtx, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	eventsForExec, done, err := manager.Exec(clientCtx, "queue", rawPrompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case frame := <-eventsForExec:
+		if !strings.Contains(string(frame), "working") {
+			t.Fatalf("unexpected raw prompt event: %s", frame)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	disconnect()
+	if _, err := manager.Enqueue("queue", next, false); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _ = manager.Snapshot("queue")
+	if len(snapshot.Queue) != 1 {
+		t.Fatalf("queued prompt started while the adapter still had an active raw prompt: %#v", snapshot)
+	}
+	if err := manager.instances["queue"].process.Write(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "session/cancel",
+		"params":  map[string]string{"sessionId": "session-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := manager.waitForIdle(ctx, "queue"); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _ = manager.Snapshot("queue")
+	if len(snapshot.Queue) != 0 || len(snapshot.PendingRequests) != 1 {
+		t.Fatalf("queued prompt did not run after the adapter answered: %#v", snapshot)
 	}
 }
 

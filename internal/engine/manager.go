@@ -45,6 +45,8 @@ type Manager struct {
 }
 
 type activeTurn struct {
+	// Serialize sending a cancel with retiring this turn.
+	cancelMu   sync.Mutex
 	id         string
 	cancelling bool
 	started    chan struct{}
@@ -214,6 +216,11 @@ func (m *Manager) List() []*Instance {
 	return result
 }
 
+func isPrompt(raw json.RawMessage) bool {
+	var method string
+	return json.Unmarshal(raw, &method) == nil && method == "session/prompt"
+}
+
 func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.RawMessage) (<-chan json.RawMessage, <-chan error, error) {
 	m.mu.Lock()
 	instance := m.instances[name]
@@ -229,7 +236,7 @@ func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.R
 			return nil, nil, fmt.Errorf("instance %q shares its process: only session/ methods can be sent to it", name)
 		}
 	}
-	if isMethod && m.turns[name] {
+	if isMethod && (m.turns[name] || (m.activeTurns[name] != nil && isPrompt(frame["method"]))) {
 		m.mu.Unlock()
 		return nil, nil, fmt.Errorf("instance %q already has an active turn", name)
 	}
@@ -272,8 +279,14 @@ func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.R
 		}
 		object["sessionId"] = instance.SessionID
 	}
+	// Closing the client stream does not stop the adapter's prompt. Keep
+	// the reservation until the adapter replies or its process exits.
+	callCtx := ctx
+	if method == "session/prompt" {
+		callCtx = m.ctx
+	}
 	go func() {
-		_, err := callFor(ctx, instance, method, params, nil)
+		_, err := callFor(callCtx, instance, method, params, nil)
 		unsubscribe()
 		m.clearTurn(name)
 		done <- err
@@ -358,6 +371,7 @@ func (m *Manager) clearTurn(name string) {
 	m.mu.Lock()
 	delete(m.turns, name)
 	m.mu.Unlock()
+	m.startNext(name)
 }
 
 func (m *Manager) Logs(ctx context.Context, name string) ([]json.RawMessage, *ACPProcess, error) {

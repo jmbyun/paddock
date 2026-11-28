@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -132,5 +134,34 @@ func TestManagedImageDoesNotFallBack(t *testing.T) {
 	}
 	if _, _, err := resolveImageCommand(Image{Managed: true, Command: argv, PreferredExecutable: exe}, nil); err == nil {
 		t.Fatal("missing managed executable fell back")
+	}
+}
+
+func TestAgentRequestDoesNotCompleteClientPromptWithSameID(t *testing.T) {
+	reply := make(chan json.RawMessage, 1)
+	p := &ACPProcess{
+		pending: map[int64]chan json.RawMessage{7: reply},
+		subs:    make(map[chan json.RawMessage]func(json.RawMessage) bool),
+	}
+	events, stop := p.Subscribe()
+	defer stop()
+	const request = `{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{}}`
+	const response = `{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}`
+	p.readStdout(strings.NewReader(request + "\n" + response))
+	select {
+	case got := <-events:
+		if string(got) != request {
+			t.Fatalf("first broadcast = %s, want %s", got, request)
+		}
+	default:
+		t.Fatal("agent request did not reach subscribers")
+	}
+	select {
+	case got := <-reply:
+		if string(got) != response {
+			t.Fatalf("prompt completed with %s, want %s", got, response)
+		}
+	default:
+		t.Fatal("prompt did not receive its response")
 	}
 }
