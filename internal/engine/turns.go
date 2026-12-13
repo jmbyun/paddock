@@ -325,6 +325,7 @@ func (m *Manager) startNext(name string) {
 		state := "completed"
 		message := ""
 		stopReason := ""
+		code := 0
 		if err != nil {
 			state, message = "failed", err.Error()
 		} else if failure := sessionError(response); failure != nil {
@@ -332,7 +333,7 @@ func (m *Manager) startNext(name string) {
 			// reason: an expired login, a quota, a model it will not serve.
 			// That is a turn that did not happen, and a client deciding
 			// whether to try another image needs to be able to tell.
-			state, message = "failed", failure.Error()
+			state, message, code = "failed", failure.Error(), ACPCode(failure)
 		} else {
 			stopReason = promptStopReason(response)
 		}
@@ -348,6 +349,10 @@ func (m *Manager) startNext(name string) {
 		m.mu.Unlock()
 		active.cancelMu.Unlock()
 		ended := map[string]any{"state": state, "turnId": turn.ID, "message": message}
+		if code != 0 {
+			// The agent's JSON-RPC code: -32000 is ACP's auth_required.
+			ended["code"] = code
+		}
 		if stopReason != "" {
 			ended["stopReason"] = stopReason
 		}

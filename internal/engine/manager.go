@@ -302,22 +302,50 @@ func (m *Manager) Exec(ctx context.Context, name string, frame map[string]json.R
 func sessionError(response json.RawMessage) error {
 	var envelope struct {
 		Error *struct {
-			Message string `json:"message"`
-			Data    struct {
-				Details string `json:"details"`
-			} `json:"data"`
+			Code    int             `json:"code"`
+			Message string          `json:"message"`
+			Data    json.RawMessage `json:"data"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(response, &envelope) != nil || envelope.Error == nil {
 		return nil
 	}
-	if envelope.Error.Data.Details != "" {
-		return errors.New(envelope.Error.Data.Details)
+	failure := &ACPError{Code: envelope.Error.Code, Message: envelope.Error.Message}
+	var data struct {
+		Details string `json:"details"`
 	}
-	if envelope.Error.Message != "" {
-		return errors.New(envelope.Error.Message)
+	if json.Unmarshal(envelope.Error.Data, &data) == nil {
+		failure.Details = data.Details
 	}
-	return errors.New("the agent refused the session")
+	return failure
+}
+
+// ACPError is the agent's JSON-RPC error answer to a request. Its text is
+// the agent's details when it gave some, else its message; Code is kept for
+// a client that tells the errors apart by it (ACP's auth_required is -32000).
+type ACPError struct {
+	Code    int
+	Message string
+	Details string
+}
+
+func (e *ACPError) Error() string {
+	switch {
+	case e.Details != "":
+		return e.Details
+	case e.Message != "":
+		return e.Message
+	}
+	return "the agent refused the session"
+}
+
+// ACPCode is the agent's JSON-RPC error code somewhere in err, or 0.
+func ACPCode(err error) int {
+	var failure *ACPError
+	if errors.As(err, &failure) {
+		return failure.Code
+	}
+	return 0
 }
 
 // agentCapabilities is the part of an initialize response paddock acts on.

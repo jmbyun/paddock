@@ -119,4 +119,7 @@ type StreamEvent struct {
 
 type APIError struct {
 	Message string `json:"message"`
+	// ACPCode is the agent's JSON-RPC error code when the agent refused the
+	// request (ACP's auth_required is -32000).
+	ACPCode int `json:"acpCode,omitempty"`
 }

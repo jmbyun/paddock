@@ -163,3 +163,106 @@ func fakeRefusingACP() {
 		}
 	}
 }
+
+// An agent that refuses for want of a sign-in says so with ACP's
+// auth_required code; a client tells that from other failures by the code,
+// whatever the text says.
+func TestRefusalsKeepTheAgentsErrorCode(t *testing.T) {
+	if mode := os.Getenv("PADDOCK_FAKE_SIGNED_OUT"); mode != "" {
+		fakeSignedOutACP(mode)
+		os.Exit(0)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, _ := json.Marshal([]string{executable, "-test.run=TestRefusalsKeepTheAgentsErrorCode"})
+	t.Setenv("PADDOCK_IMAGE_CLAUDE_COMMAND", string(command))
+
+	// At session/new.
+	t.Setenv("PADDOCK_FAKE_SIGNED_OUT", "new")
+	manager, err := NewManager(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, _, err = manager.Create(ctx, "run", CreateRequest{Name: "a", Image: "claude", CWD: t.TempDir()})
+	if err == nil || ACPCode(err) != -32000 || !strings.Contains(err.Error(), "No authentication method selected") {
+		t.Fatalf("session/new refusal: code %d, %v", ACPCode(err), err)
+	}
+	manager.Close()
+
+	// At session/prompt, after a session was made.
+	t.Setenv("PADDOCK_FAKE_SIGNED_OUT", "prompt")
+	manager, err = NewManager(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	if _, _, err := manager.Create(ctx, "run", CreateRequest{Name: "b", Image: "claude", CWD: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	_, events, unsubscribe, err := manager.Events("b", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+	if _, err := manager.Enqueue("b", json.RawMessage(`{"prompt":[{"type":"text","text":"hi"}]}`), false); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case event := <-events:
+			var frame struct {
+				Method string `json:"method"`
+				Params struct {
+					State   string `json:"state"`
+					Message string `json:"message"`
+					Code    int    `json:"code"`
+				} `json:"params"`
+			}
+			if json.Unmarshal(event.Payload, &frame) != nil || frame.Method != "paddock/turn" || frame.Params.State != "failed" {
+				continue
+			}
+			if frame.Params.Code != -32000 || frame.Params.Message != "Authentication required" {
+				t.Fatalf("failed turn: %+v", frame.Params)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatal("no failed turn")
+		}
+	}
+}
+
+func fakeSignedOutACP(mode string) {
+	scanner := bufio.NewScanner(os.Stdin)
+	refuse := func(id int64, data any) {
+		frame, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{
+			"code": -32000, "message": "Authentication required", "data": data}})
+		fmt.Println(string(frame))
+	}
+	for scanner.Scan() {
+		var request struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &request) != nil {
+			continue
+		}
+		switch request.Method {
+		case "initialize":
+			fakeResult(request.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}})
+		case "session/new":
+			if mode == "new" {
+				// A detail in data.details becomes the text; the code
+				// still says what kind of refusal it is.
+				refuse(request.ID, map[string]any{"details": "No authentication method selected."})
+				continue
+			}
+			fakeResult(request.ID, map[string]any{"sessionId": "s"})
+		case "session/prompt":
+			refuse(request.ID, nil)
+		}
+	}
+}
