@@ -1,256 +1,197 @@
-# paddock
+# Paddock
 
-paddock is a local daemon and command-line interface for running and managing
-ACP agents with a Docker-like workflow.
+Paddock is a local daemon and CLI for running coding agents through the Agent Client Protocol (ACP).
 
-```text
-paddock CLI ─────┐
-               ├── HTTP API ── paddock daemon ── ACP agent processes
-applications ──┘
+Ask a single question from a shell, or keep an agent running while an application queues prompts, handles permission requests, and follows the conversation. [libredive](https://github.com/IMSVAI/libredive) uses Paddock to manage its agents on Windows.
+
+## Quick start
+
+Build the CLI and daemon from the repository root with **Go 1.26 or later**. Both live in the same executable.
+
+```sh
+go build -o bin/paddock ./cmd/paddock
+./bin/paddock daemon
 ```
 
-The built-in ACP images are `claude`, `codex`, `opencode`, and `antigravity`
-(see [Antigravity](#antigravity) for its install and sign-in). An ACP
-instance consists of an adapter process tree, working directory, environment,
-and provider-owned session. Conversation history remains in the underlying
-agent's session store; paddock persists only the metadata needed to manage
-instances safely.
+On Windows, use PowerShell.
+
+```powershell
+go build -o bin/paddock.exe ./cmd/paddock
+.\bin\paddock.exe daemon
+```
+
+Leave the daemon running. In a second terminal, add the build directory to your PATH or use the executable's full path. Install and sign in to the [agent](#supported-agents) you want to use under the same account as the daemon.
+
+```sh
+paddock version
+paddock ps
+paddock ask --image codex "What does this project do?"
+```
+
+### Linux and macOS installer
+
+The [installer](site/public/install.sh) downloads the binary for amd64 or arm64, verifies its SHA-256 checksum, and starts a per-user service using systemd on Linux or launchd on macOS. If you use the service, skip the manual daemon step above.
+
+```sh
+curl -fsSL https://paddock.byun.me/install.sh -o install.sh
+sh install.sh
+```
+
+The default destination is `~/.local/bin`. Set `PADDOCK_BIN_DIR` to change it or `PADDOCK_INSTALL_BASE_URL` to use a different download host. Run `sh install.sh --uninstall` to remove the service and executable. See [installation notes](docs/install.md).
+
+## Supported agents
+
+An **image** is Paddock's name for an agent launch configuration. The daemon starts the corresponding program directly. Make sure its PATH includes the required executable.
+
+| Image | Harness | Default launch behavior |
+| --- | --- | --- |
+| `claude` | Claude Code | Prefer `claude-agent-acp`, then use npx with `@agentclientprotocol/claude-agent-acp`. |
+| `codex` | OpenAI Codex | Try `codex-agent-acp`, then `codex-acp` from `@agentclientprotocol/codex-acp`, then npx with that package. |
+| `opencode` | OpenCode | `opencode acp` |
+| `antigravity` | Google Antigravity | `agy_acp_server` with `--uid=` on Linux only |
+| `copilot` | GitHub Copilot | `copilot --acp --stdio` |
+| `kilo` | Kilo | `kilo acp` |
+| `grok` | Grok Build | `grok agent stdio` |
+
+The npx fallback needs Node.js and npm and can download packages on first use. Antigravity requires Google's separate ACP server and its companion harness. Keep them together and authenticate the server before opening a session. See [image definitions](internal/engine/images.go) and [executable resolution](internal/engine/process.go).
+
+## How it works
+
+```text
+CLI or application
+        │ HTTP over a Windows named pipe or Unix socket
+        ▼
+Paddock daemon ── instance lifecycle, turn queues, event journal
+        │ ACP over stdin/stdout
+        ▼
+Agent adapter ── provider session and tools
+```
+
+An **instance** is a named, running agent with a working directory, environment, and provider session ID. A **session** is the conversation stored by the provider. Stopping an instance leaves that history with the provider. A **turn** is one queued prompt and the agent's response.
+
+The daemon keeps a bounded event journal in memory. Its state file stores information needed to reconnect, including queued prompts, environment overrides, and MCP server definitions. Keep that file private.
 
 ## CLI
 
-```console
-paddock ask "summarise this repository"
-paddock run --name my-agent --cwd /workspace claude
-paddock run --name with-tools --cwd /workspace --mcp @mcp.json claude
-paddock ps
-paddock sessions --cwd /workspace
-paddock exec my-agent '{"method":"session/prompt","params":{"prompt":[]}}'
-paddock logs --tail 100 --follow my-agent
-paddock stop my-agent
-paddock resume --name resumed --cwd /workspace --session SESSION_ID claude
-paddock load --name loaded --cwd /workspace --session SESSION_ID claude
-```
+Use `paddock COMMAND --help` for command flags. Put options before positional arguments. The `ask` command also accepts flags after the prompt. Use `--host ENDPOINT` on the daemon and client commands to override the [default endpoint](#configuration).
 
-`ask` is the one-shot form, what `codex exec` is to an interactive codex: it
-starts an instance, asks one question, prints the answer, and is done. See
-[Asking one question](#asking-one-question).
+### Ask one question
 
-`run`, `resume`, and `load` always create detached daemon-owned instances.
-`resume` reconnects without replaying history; `load` reconnects and streams
-the provider's complete ACP history replay. An image that does not offer
-`loadSession` is refused both, and says so instead of failing partway through a
-reconnect.
-
-`sessions` lists the conversations already in the agents' own history —
-including the ones behind instances that have since been stopped — so a client
-can offer one to reopen. It comes back newest activity first with a title, which
-is all `load` needs besides a new instance name.
-
-A listing is scoped to a working directory, and defaults to the current one.
-That is not a convenience: ACP scopes `session/list` to a directory, every agent
-organises its history the same way, and it is the question worth asking. Pass
-`--all` for every directory, which the file-backed images can answer and
-`opencode` and `antigravity` cannot.
-
-`claude` and `codex` write transcripts paddock reads directly, which costs
-nothing and works with no agent running. `opencode` and `antigravity` keep their
-history in stores that are none of paddock's business, so they are asked over
-ACP `session/list` instead — correct for the same reason it is slower, since it
-starts an adapter to ask. The images are asked at once, so a listing costs the
-slowest adapter rather than all of them. Nothing is ever written back to any of
-them.
-
-MCP servers passed with `--mcp` (`mcpServers` in the API) belong to the
-instance, not to one session opening: the daemon declares them again on every
-session it opens for that instance, including history replays and the
-reconnects it performs after its own restart.
-
-## Asking one question
-
-```console
-paddock ask "what does this function do?"
-paddock ask --image codex -m gpt-5.5 "question"
-git diff | paddock ask "review this change"
+```sh
+paddock ask --image claude --timeout 5m "Summarize the test suite."
+git diff | paddock ask --approve deny "Review this change for bugs."
 paddock ask - < prompt.txt
 ```
 
-The answer goes to stdout and nothing else does, so it can be piped on; what
-the agent is doing (tool calls, which image answered, the session to continue)
-goes to stderr when that is a terminal. Piped stdin is appended to a prompt
-given as an argument in a `<stdin>` block, or is the prompt itself with `-`.
-Flags may come before or after the prompt.
+The answer goes to stdout. A piped input stream becomes the prompt when the argument is missing or `-`. With a prompt argument, Paddock appends the input in a `<stdin>` block.
 
-**Which agent.** `--image` names one, and a named image is never swapped for
-another. Without it, `PADDOCK_IMAGE` (one image, or a comma-separated order),
-then `claude`, `codex`, `opencode`, `antigravity` in that order. An image that cannot start, or
-whose turn fails before it has written anything or called a tool — not
-installed, logged out, out of quota — hands the question to the next one. Once
-an agent has started answering it is never retried elsewhere: a second agent
-would answer on top of half an answer, or repeat what the first one did. The
-order is fixed rather than chosen by what the question is about, so the same
-command reaches the same agent from one day to the next.
-
-**Model, mode, effort.** `-m/--model`, `--mode`, and `--effort` are applied
-through the session configuration the agent advertises, matched by value or by
-display name. An image that does not offer the value says so on stderr and
-answers with its default: with automatic choice, a model name only one of the
-images knows is not an error.
-
-**Permissions.** Nobody may be there to answer a permission request, so
-`--approve` decides: `deny` (the default without a terminal) declines every
-request, `ask` (the default on a terminal) asks on `/dev/tty`, and `auto` lets
-the daemon approve what it can identify and declines the rest. A declined
-request is reported on stderr and in the exit status.
-
-**Cleanup.** The instance is created with `autoRemove`, so the daemon stops it
-when the turn ends even if `ask` was killed, lost its terminal, or dropped its
-SSH session. `--keep` leaves it running instead. The conversation stays in the
-agent's own history: `paddock load --name NAME --session ID IMAGE` continues it.
-
-Other flags: `--json` prints journal events as NDJSON instead of the answer,
-`-o FILE` also writes the final answer to a file, `--timeout 5m` cancels the
-turn, `--cwd` and `--mcp` are as for `run`.
-
-| Exit | Meaning |
+| Flag | Purpose |
 | --- | --- |
-| 0 | answered |
-| 1 | no image could answer, or the daemon failed |
-| 3 | the agent refused |
-| 4 | the agent stopped at a limit (`max_tokens`, `max_turn_requests`) |
-| 5 | answered, but a permission request was declined, so the answer may be incomplete |
-| 124 | `--timeout` passed; the turn was cancelled |
-| 130 | interrupted; the turn was cancelled |
+| `--image IMAGE` | Use only this agent. |
+| `--cwd DIR`, `--mcp JSON` | Set the working directory and MCP servers as for `run`. |
+| `-m` / `--model`, `--mode`, `--effort` | Select advertised session options. An unsupported value produces a warning and leaves the default in place. |
+| `--approve deny`, `ask`, or `auto` | Decline requests, prompt interactively, or approve recognized requests and decline the rest. The default is `ask` when stderr is a terminal and a controlling terminal is available, otherwise `deny`. |
+| `--json` | Stream journal events as newline-delimited JSON (NDJSON). |
+| `-o FILE` | Also save the final answer to a file. |
+| `--timeout DURATION` | Cancel after a duration such as `90s` or `5m`. |
+| `--keep` | Leave the instance running after the question. |
 
-## Antigravity
+Without `--image`, Paddock uses the comma-separated order in `PADDOCK_IMAGE`. If unset, it tries `claude`, `codex`, `opencode`, then `antigravity`. A retryable failure can advance to the next image only before the agent produces output or calls a tool. Pin an image when the prompt should go to a single provider.
 
-The `antigravity` image runs `agy_acp_server --uid=`, Google's own ACP server
-for Antigravity. It is a separate binary from the `agy` CLI, which has no ACP
-mode, and it is published in the [ACP registry](https://agentclientprotocol.com)
-as `antigravity-acp`: the registry's `registry.json` gives the archive URL and
-sha256 for each platform. paddock does not download it; put it on `PATH`.
+**Exit codes** for `ask` are `0` for success, `1` for an error, `3` for refusal, `4` for an agent limit, `5` for a declined permission with a potentially incomplete answer, `124` for timeout, and `130` for interruption or cancellation.
 
-The archive holds `agy_acp_server.par` and the `localharness_external` it runs.
-Unpack both into one directory, mark both executable, and put a wrapper on
-`PATH` rather than a symlink — called through a symlink the server cannot find
-its harness:
+### Keep an instance running
 
 ```sh
-#!/bin/sh
-dir=$HOME/.local/share/agy-acp/1.4.4
-: "${ANTIGRAVITY_HARNESS_PATH:=$dir/localharness_external}"
-export ANTIGRAVITY_HARNESS_PATH
-exec "$dir/agy_acp_server.par" "$@"
+paddock run --name review --cwd . claude
+paddock ps --json
+paddock exec review '{"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Summarize README.md."}]}}'
+paddock logs --tail 20 review
+paddock stop review
 ```
 
-Sign in once before paddock uses it; until then `session/list` answers and
-`session/new` is refused with `Authentication required`. The server has no login
-command. Send it ACP `authenticate` instead, and it prints a Google sign-in link
-on stderr and waits for the redirect on a random `127.0.0.1` port:
+- `run --name NAME [--cwd DIR] IMAGE` starts a detached instance. The name must be unique. The working directory defaults to the current directory.
+- `ps [--json]` lists running instances. `exec NAME JSON` sends an ACP frame and streams the result. Paddock supplies the session ID for `session/` methods.
+- `logs [--tail N] [--follow | -f] NAME` replays history and optionally follows new events. `stop NAME` stops the instance.
+- `--mcp` accepts an array of ACP MCP server definitions inline or from a file, for example `paddock run --name tools --mcp @mcp.json codex`. The daemon reuses the definitions on reconnect.
+
+### Reopen a conversation
 
 ```sh
+paddock sessions --image codex --cwd . --limit 10 --json
+paddock load --name review-again --session SESSION_ID --cwd . codex
+```
+
+Replace `SESSION_ID` with a returned ID and use the original image and working directory. Both `load` and `resume` require `--name` and `--session`, accept `--cwd` and `--mcp`, and require the adapter to advertise `loadSession`. Use `load` to stream history or `resume` to reconnect without replay.
+
+`sessions` lists the most recently updated conversations first, with a default limit of 50 and a maximum of 500. Claude and Codex support `--all` across directories through local transcript scans. OpenCode and Antigravity require a directory for ACP `session/list`. The CLI defaults to the current directory. The other three images have no session listing implementation.
+
+## HTTP API
+
+All paths below include the version prefix. Send JSON request bodies. Stream responses use one JSON object per line. See the [server routes](internal/api/server.go) for the full implementation and [OpenAPI](api/openapi.yaml) for the core schemas.
+
+| Method | Path | Action |
+| --- | --- | --- |
+| GET | `/v1/_ping` | Check readiness. Returns plain text `OK`. |
+| GET | `/v1/instances` | List instances. |
+| GET | `/v1/sessions` | List provider sessions with optional `cwd`, repeated `image`, and `limit`. |
+| POST | `/v1/instances` | Start a new session with `name`, `image`, and an existing absolute `cwd`. |
+| POST | `/v1/instances/load` | Supply `sessionId` and stream history followed by `paddock/instance`. |
+| POST | `/v1/instances/resume` | Supply `sessionId` and return the reconnected instance. |
+| POST | `/v1/managed-instances` | Start with a validated `managedCommand` array. |
+| POST | `/v1/managed-instances/load` | Load a session with a validated managed adapter. |
+| POST | `/v1/instances/{name}/exec` | Forward an ACP method or answer a pending request by ID. |
+| GET | `/v1/instances/{name}/logs` | Replay agent output with optional `tail` and `follow=true`. |
+| POST | `/v1/instances/{name}/turns` | Queue `params`, optionally with `interrupt: true`. Returns HTTP 202 and a snapshot. |
+| POST | `/v1/instances/{name}/turns/cancel` | Cancel the current turn. Include `{"clearQueue":true}` to discard queued turns. |
+| GET | `/v1/instances/{name}/state` | Inspect the current turn, queue, pending requests, config options, and last sequence. |
+| GET | `/v1/instances/{name}/events` | Replay the journal and optionally follow live events. |
+| POST | `/v1/instances/{name}/config` | Set an advertised option with `configId` and `value`. |
+| POST | `/v1/instances/{name}/auto-approve` | Set `enabled` for automatic permission handling. Resets on daemon restart. |
+| POST | `/v1/instances/{name}/stop` | Stop the instance. Returns HTTP 204. |
+
+For example, with a running instance named `review`, send this body to `POST /v1/instances/review/turns`.
+
+```json
 {
-  printf '%s\n' \
-    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}' \
-    '{"jsonrpc":"2.0","id":2,"method":"authenticate","params":{"methodId":"oauth-personal"}}'
-  sleep 600
-} | BROWSER=true agy_acp_server --uid= 2>&1 | grep -F -e accounts.google.com -e '"id":2'
+  "params": {
+    "prompt": [{"type": "text", "text": "Which tests cover session replay?"}]
+  }
+}
 ```
 
-Open the link anywhere; the `"id":2` reply means it is done. If the browser is
-on another machine the final redirect to `http://127.0.0.1:PORT/...` fails
-there; run `curl` on that URL on this machine to complete it. The token is kept
-in
-`~/.gemini/antigravity-acp/acp_token.json` (under `$GEMINI_HOME` when set), and
-`auth.type` is recorded in `settings.json` next to it.
+Follow `GET /v1/instances/review/events?follow=true` for progress. Ignore blank keepalive lines. On reconnect, use `since=N` to receive events with a sequence greater than N. For older pages, `before=N&limit=50` returns the latest 50 retained events with a sequence less than N.
 
-## Monorepo
+Creation requests may also include `environment`, `mcpServers`, and `autoRemove`. Only managed routes accept `managedCommand`. They validate paths and arguments against the [installed layout](internal/engine/managed.go).
 
-```text
-api/             versioned HTTP API contract
-cmd/paddock/       Go CLI and daemon entry point
-internal/        private Go engine packages
-sdk/python/      Python package (`paddock-py`)
-sdk/js/          JavaScript/TypeScript package (`paddock`)
-docs/            architecture and development documentation
-```
+## Configuration
 
-The Go engine, Python SDK, and JavaScript SDK are released independently. The
-OpenAPI document under `api/` is their shared contract.
+Endpoint precedence is `--host`, then `PADDOCK_HOST`, then the platform default. Use `paddock daemon --state FILE` to override the state file.
 
-## Start the daemon
+| Platform | Default endpoint | Default state file |
+| --- | --- | --- |
+| Windows | `npipe:////./pipe/paddock_engine` | `%LOCALAPPDATA%\paddock\state.json` |
+| Linux and macOS | `unix://$XDG_RUNTIME_DIR/paddock.sock` | `$XDG_STATE_HOME/paddock/state.json` |
 
-```console
-go build -o bin/paddock ./cmd/paddock
-bin/paddock daemon
-```
+Without `XDG_RUNTIME_DIR`, Paddock creates `paddock-<uid>/paddock.sock` under the OS temporary directory. Without `XDG_STATE_HOME`, it uses `~/.local/state` as the state root.
 
-By default, paddock uses a user-owned Unix socket on Linux/macOS and
-`npipe:////./pipe/paddock_engine` on Windows. Like Docker, clients select a
-different endpoint with `--host` or `PADDOCK_HOST`:
+**Keep the daemon private.** A client can launch processes and send prompts. The optional TCP transport has no built-in authentication or TLS. Use a local socket or named pipe whenever possible. For a loopback TCP endpoint, pass `--host tcp://127.0.0.1:4765` to both daemon and client.
 
-```console
-PADDOCK_HOST=tcp://127.0.0.1:4765 paddock ps
-```
+| Environment variable | Where it applies |
+| --- | --- |
+| `PADDOCK_IMAGE` | Default image or ordered list for `ask`. |
+| `PADDOCK_IMAGE_<IMAGE>_COMMAND` | Override a built-in image command on the daemon. Use uppercase image names and a JSON argument array for paths containing spaces. |
+| `CLAUDE_CONFIG_DIR`, `CODEX_HOME` | Override the locations scanned for Claude and Codex history. |
+| `PADDOCK_MANAGED_AGENTS_DIR` | Set the absolute root for managed adapter installations. |
+| `PADDOCK_SHARE_IMAGES` | Comma-separated images eligible to share an adapter process, for example `codex`. Sharing is off by default. |
+| `PADDOCK_SHARE_TMPDIR` | Temporary directory for shared processes. |
 
-See [installation and service notes](docs/install.md) for platform details.
-
-### Sharing one adapter process
-
-By default every instance has an adapter process of its own. With
-`PADDOCK_SHARE_IMAGES=codex` in the daemon's environment, codex instances whose
-environments agree, apart from per-bot keys (`TMPDIR`, `TMP`, `TEMP`,
-`GOCACHE`, `CLAUDE_CODE_TMPDIR`, `IMRS_BASE_BOT`), open their sessions in one
-codex-acp process instead: tens of megabytes a session rather than about
-200 MB an instance. The API stays the same, but:
-
-- The per-bot keys go to each session's stdio MCP servers, not to the
-  process, so the agent's own shell commands do not see them. The process
-  gets `PADDOCK_SHARED_PROCESS=1`, and `PADDOCK_SHARE_TMPDIR` as its temp
-  directory if that is set.
-- Stopping an instance closes its session; the process goes with the last.
-- Adapter stderr lines are journaled for every instance in the process, and
-  if the process dies, every instance in it loses it.
-- `exec` of a method outside `session/` is refused on a shared instance, and
-  its logs come from its journal.
-
-Unset or empty, nothing changes. Restart the daemon to turn it on or off.
-
-## Install
-
-Linux and macOS users can install the latest self-hosted build and register a
-per-user daemon service in one command:
-
-```console
-curl -fsSL https://paddock.byun.me/install.sh | sh
-```
-
-To uninstall:
-
-```console
-curl -fsSL https://paddock.byun.me/install.sh | sh -s -- --uninstall
-```
-
-The download website is deployed from this repository with `./dock.sh`. It
-builds all release binaries and serves the static site on `0.0.0.0:3710` for
-the external gatekeeper proxy.
+With sharing enabled, compatible instances use separate sessions in one process. Only `session/` methods are allowed through `exec` on a shared instance. Shared instances use the journal for logs and lose their adapter together if the process exits.
 
 ## Development
 
-Requirements:
-
-- Go 1.26 or newer
-- Python 3.11 or newer
-- Node.js 22 or newer
-
-Run the checks available on the current machine:
-
-```console
-make check
-```
-
-The project is currently pre-release. The `/v1` HTTP API is usable, but backward
-compatibility is not guaranteed until the first stable release.
+Run `go test ./...` and `go vet ./...` for the engine and CLI. The repository also includes [Python](sdk/python/) and [JavaScript](sdk/js/) clients. With Python 3.11+, Node.js 22+, npm, and Make installed, run `npm ci` followed by `make check` to include both SDK checks.
 
 ## License
 
-Paddock is licensed under the [MIT License](LICENSE).
+Paddock is distributed under the [MIT License](LICENSE).
