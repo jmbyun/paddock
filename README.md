@@ -250,3 +250,7 @@ make check
 
 The project is currently pre-release. The `/v1` HTTP API is usable, but backward
 compatibility is not guaranteed until the first stable release.
+
+## License
+
+Paddock is licensed under the [MIT License](LICENSE).
